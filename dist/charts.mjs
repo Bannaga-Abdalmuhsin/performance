@@ -218,7 +218,9 @@ export function areaSvg(data,{label='',id='area',width=760}={}){
   return svg+`<text class="bi-axis-title" x="${l+pw/2}" y="${h-11}" text-anchor="middle">${esc(data.axisTitle||'')}</text></svg>`;
 }
 export function regionalData(report,metric='tickets'){
-  const groups=comparisonGroups(report,'region');return {labels:groups.map(g=>g.name),series:[],lines:[{name:metric==='tickets'?'Ticket change':'Duration change',color:metric==='tickets'?TEAL:AMBER,values:groups.map(g=>metric==='tickets'?g.ticketChange:g.durationChange)}],field:'region',unit:'percent'};
+  const groups=comparisonGroups(report,'region'),tickets=metric==='tickets';
+  const series=tickets?report.series.slice(0,2).map((s,i)=>({name:(i?'Comparison · ':'Current · ')+seriesName(s),color:CHART_COLORS[i],values:groups.map(g=>g.series[i]?.tickets??null)})):[];
+  return {labels:groups.map(g=>g.name),series,lines:[{name:tickets?'Ticket change':'Duration change',color:tickets?TEAL:AMBER,values:groups.map(g=>tickets?g.ticketChange:g.durationChange)}],field:'region',unit:tickets?'tickets':'percent'};
 }
 export function regionalSvg(data,{label=''}={}){
   if(!data.labels.length)return emptySvg(label);
@@ -305,7 +307,10 @@ function comparisonChart(report,field,title,kind='combo',className=''){
   }else svg=comboSvg(data,{label:title});
   return {id:report.id+'-'+field,title,data,svg,kind,className,scrollHeight:kind==='bar'&&data.labels.length>8?445:undefined};
 }
-function regionalChart(report,metric){const data=regionalData(report,metric),title=metric==='tickets'?'Ticket rate change by region':'Duration change by region';return {id:report.id+'-region-'+metric,title,data,svg:regionalSvg(data,{label:title}),kind:'line',className:'bi-region',showLegend:false};}
+function regionalChart(report,metric){
+  const tickets=metric==='tickets',data=regionalData(report,metric),title=tickets?'Ticket rate change by region':'Duration change by region';
+  return {id:report.id+'-region-'+metric,title,data,svg:tickets?comboSvg(data,{label:title,width:760}):regionalSvg(data,{label:title}),kind:tickets?'combo':'line',className:'bi-region',showLegend:tickets};
+}
 export function slaPerformanceData(report){
   const periods=(report.definition.comparisonUnavailable?[report.now]:report.series.filter(period=>period.range)).reverse();
   return {labels:periods.map(seriesName),series:[

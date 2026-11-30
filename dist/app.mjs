@@ -3,10 +3,10 @@ import {PerformanceDatabase} from './database.mjs?v=20261112aprootcause';
 import {renderUserSettings,saveUserSettings} from './account.mjs?v=20261102sessions';
 import {mountLoginHistory,createSessionTracker} from './session-history.mjs?v=20261102sessions';
 import {REPORTS,dashboardDataset,weekNumber,weeksInYear,weekRange,reportScope,buildReport,latestReportDate,allWeeksSelected,allYearsSelected,validReviewDates} from './analysis.mjs?v=20261112aprootcause';
-import {renderReport} from './report.mjs?v=20261112aprootcause';
-import {createChartExport} from './charts.mjs?v=20261112aprootcause';
+import {renderReport} from './report.mjs?v=20261130regioncombo';
+import {createChartExport} from './charts.mjs?v=20261130regioncombo';
 import {cowPerformanceData,renderCowPerformanceTable} from './site-table.mjs?v=20261112aprootcause';
-import {openDashboardExport} from './pdf-report.mjs?v=20261112aprootcause';
+import {openDashboardExport} from './pdf-report.mjs?v=20261130regioncombo';
 
 const $=(s)=>document.querySelector(s);
 const menuViewport=window.matchMedia?.('(max-width: 720px)');

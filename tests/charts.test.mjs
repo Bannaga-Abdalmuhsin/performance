@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {buildReport} from '../dist/analysis.mjs';
 import {renderReport} from '../dist/report.mjs';
-import {CHART_PLANS,comparisonData,yearMonthData,areaData,funnelData,durationSeverityData,comboSvg,horizontalSvg,areaSvg,regionalSvg,regionalData,funnelSvg,donutSvg,countScale,percentScale,renderChartBoard,createChartExport} from '../dist/charts.mjs';
+import {createDashboardExport} from '../dist/pdf-report.mjs';
+import {CHART_PLANS,comparisonData,yearMonthData,areaData,funnelData,durationSeverityData,comboSvg,horizontalSvg,areaSvg,regionalSvg,regionalData,funnelSvg,donutSvg,countScale,percentScale,dashboardSections,renderChartBoard,createChartExport} from '../dist/charts.mjs';
 const profiles=JSON.parse(readFileSync(new URL('../dist/report-profiles.json',import.meta.url)));
 const state={period:'2026-08',year:2026,week:35,scope:'all'};
 const meta={min_date:'2024-01-01',max_date:'2026-08-31'};
@@ -72,4 +73,38 @@ test('all-week charts use twelve months and render main chart titles without sub
   assert.ok(!html.includes('Monthly restoration hours across years'));assert.ok(!html.includes('Clustered ticket columns'));assert.ok(!/NaN|undefined/.test(html));
   if(['weekly-sa','weekly-nsa'].includes(id))assert.equal(areaData(report,selection,meta).labels.length,12);
  }
+});
+
+test('regional ticket chart compares the selected two periods with columns and a rate line across all six dashboards and PDF exports',()=>{
+ const source=rows.flatMap(row=>[row,{...row,id:row.id+'-east',ticket_number:row.id+'-east',region:'East'},{...row,id:row.id+'-nsa',ticket_number:row.id+'-nsa',service_impact:'No impact'}]);
+ for(const id of Object.keys(CHART_PLANS)){
+  const report=buildReport(source,state,profiles,meta,id),chart=dashboardSections(report,state,meta).flatMap(section=>section.charts).find(chart=>chart.id===id+'-region-tickets');
+  assert.equal(chart.kind,'combo',id);assert.equal(chart.showLegend,true,id);assert.equal(chart.data.unit,'tickets',id);
+  assert.deepEqual(chart.data.series.map(series=>series.name),report.series.slice(0,2).map((series,i)=>(i?'Comparison · ':'Current · ')+series.range.label));
+  assert.equal(chart.data.lines.length,1);assert.equal(chart.data.lines[0].name,'Ticket change');
+  for(let p=0;p<2;p++)for(let i=0;i<chart.data.labels.length;i++){
+   const region=chart.data.labels[i],series=report.series[p];
+   const expected=series.covered?series.rows.filter(row=>row.region===region).length:null;
+   assert.equal(chart.data.series[p].values[i],expected,id+' '+region+' '+p);
+  }
+  for(let i=0;i<chart.data.labels.length;i++){
+   const current=chart.data.series[0].values[i],compared=chart.data.series[1].values[i];
+   assert.equal(chart.data.lines[0].values[i],current===null||compared===null?null:compared===0?(current===0?0:100):(current-compared)/compared*100);
+  }
+  assert.ok(chart.svg.includes('TICKETS'));assert.ok(chart.svg.includes('CHANGE %'));assert.ok(chart.svg.includes('data-region='));
+  assert.ok(chart.svg.includes('data-series-index="0"'),id);assert.ok(chart.svg.includes('data-series-index="1"'),id);
+  assert.ok(chart.svg.includes('<circle'),id);
+  const exported=createDashboardExport({records:source,state:{...state,view:id},profiles,meta}).items.find(item=>item.id===chart.id);
+  assert.equal(exported.chart.kind,'combo',id);assert.deepEqual(exported.chart.data,chart.data,id);assert.equal(exported.chart.svg,chart.svg,id);
+ }
+});
+test('regional ticket columns preserve a zero comparison and leave an unavailable comparison unplotted',()=>{
+ const source=[r('current-central','2026-08-24'),r('current-east','2026-08-24',{region:'East'}),r('previous-central','2026-07-24')];
+ const report=buildReport(source,state,{},meta,'overview'),data=regionalData(report);
+ const east=data.labels.indexOf('East');assert.equal(data.series[1].values[east],0);assert.equal(data.lines[0].values[east],100);
+ const limited=buildReport(source,state,{}, {...meta,min_date:'2026-08-01'},'overview'),limitedData=regionalData(limited);
+ assert.ok(limitedData.series[1].values.every(value=>value===null));assert.ok(limitedData.lines[0].values.every(value=>value===null));
+ const chart=dashboardSections(limited,state,meta).flatMap(section=>section.charts).find(chart=>chart.id==='overview-region-tickets');
+ assert.ok(!chart.svg.includes('data-series-index="1"'));assert.ok(!/NaN|Infinity|undefined/.test(chart.svg));
+ assert.equal(regionalData(report,'duration').series.length,0);
 });
