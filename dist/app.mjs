@@ -1,12 +1,12 @@
 import {FIELDS,VENDOR_GROUPS,vendorGroup,siteLabelGroup,ROOT_CAUSE_GROUPS,rootCauseGroup,rootCauseDetails,ticketRootCauseGroup,matchesTicketQuery,slaOutcome,analysisRecords,num,sum,previousMonth,percentageChange,scopeFilter,summarize,groupBy,monthlyTrend,coverageFor} from './core.mjs?v=20261112aprootcause';
-import {PerformanceDatabase} from './database.mjs?v=20261112aprootcause';
+import {PerformanceDatabase} from './database.mjs?v=20261201lastreported';
 import {renderUserSettings,saveUserSettings} from './account.mjs?v=20261102sessions';
 import {mountLoginHistory,createSessionTracker} from './session-history.mjs?v=20261102sessions';
 import {REPORTS,dashboardDataset,weekNumber,weeksInYear,weekRange,reportScope,buildReport,latestReportDate,allWeeksSelected,allYearsSelected,validReviewDates} from './analysis.mjs?v=20261112aprootcause';
-import {renderReport} from './report.mjs?v=20261130regioncombo';
-import {createChartExport} from './charts.mjs?v=20261130regioncombo';
-import {cowPerformanceData,renderCowPerformanceTable} from './site-table.mjs?v=20261112aprootcause';
-import {openDashboardExport} from './pdf-report.mjs?v=20261130regioncombo';
+import {renderReport} from './report.mjs?v=20261201lastreported';
+import {createChartExport} from './charts.mjs?v=20261201lastreported';
+import {cowPerformanceData,renderCowPerformanceTable} from './site-table.mjs?v=20261201lastreported';
+import {openDashboardExport} from './pdf-report.mjs?v=20261201lastreported';
 
 const $=(s)=>document.querySelector(s);
 const menuViewport=window.matchMedia?.('(max-width: 720px)');

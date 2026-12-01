@@ -6,6 +6,32 @@ const regions={central:'CR',east:'ER',eastern:'ER',west:'WR',western:'WR',south:
 const regionCode=value=>regions[String(value??'').trim().toLowerCase()]||String(value||'Unknown').trim();
 const date=value=>new Date(value+'T12:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
 
+function reportedDate(row){
+  const source=row.source_data??{};
+  // Older saved snapshots have only the ticket's reporting-day field.
+  const raw=Object.hasOwn(row,'reported_date')?row.reported_date:Object.hasOwn(source,'Reported Date')?source['Reported Date']:Object.hasOwn(row,'Reported Date')?row['Reported Date']:row.created_date??row.created_at;
+  const value=String(raw??'').trim();
+  if(!value||value.startsWith('#'))return null;
+  if(/^\d+(?:\.\d+)?$/.test(value)){
+    const serial=Number(value);
+    return serial>30000&&serial<80000?new Date(Date.UTC(1899,11,30)+Math.floor(serial)*86400000).toISOString().slice(0,10):null;
+  }
+  const iso=value.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ].*)?$/),slash=value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})(?:[T ].*)?$/);
+  if(!iso&&!slash)return null;
+  let year,month,day;
+  if(iso)[year,month,day]=iso.slice(1).map(Number);
+  else if(slash[3].length===2)[month,day,year]=slash.slice(1).map(Number),year+=2000;
+  else [day,month,year]=slash.slice(1).map(Number);
+  const parsed=new Date(Date.UTC(year,month-1,day));
+  if(parsed.getUTCFullYear()!==year||parsed.getUTCMonth()!==month-1||parsed.getUTCDate()!==day)return null;
+  if(iso&&/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)){
+    const timestamp=Date.parse(value);
+    return Number.isFinite(timestamp)?new Date(timestamp+3*3600000).toISOString().slice(0,10):null;
+  }
+  return parsed.toISOString().slice(0,10);
+}
+const lastReportedLabel=row=>row.lastReportedDate?date(row.lastReportedDate):'—';
+
 function periodTitle(report){
   const range=report.now.range,prefix=report.definition.impact==='NSA'?'NSA tickets':'Outages';
   if(!range)return prefix+' · Period unavailable';
@@ -18,19 +44,20 @@ function periodTitle(report){
 export function cowPerformanceData(report,{records=report.now.rows,query='',sort='tickets',dir=-1,minTickets=0}={}){
   let rows=groupBy(records,'site_id').filter(g=>g.name.trim()&&g.name.trim().toLowerCase()!=='unknown').map(g=>{
     const regionNames=[...new Set(g.rows.map(r=>r.region||'Unknown'))],causes=groupBy(g.rows,'root_cause').map(c=>c.name);
-    return {...g,site_id:g.name,region:regionNames.map(regionCode).join(' / '),regionNames:regionNames.join(' '),district:[...new Set(g.rows.map(r=>r.district||''))].join(' '),rootCause:causes.join(' / '),breachOutcome:g.breached>0?'Yes':g.slaUnrecorded>0?'Unrecorded':'No'};
+    const lastReportedDate=g.rows.reduce((latest,row)=>{const value=reportedDate(row);return value&&(!latest||value>latest)?value:latest;},null);
+    return {...g,lastReportedDate,site_id:g.name,region:regionNames.map(regionCode).join(' / '),regionNames:regionNames.join(' '),district:[...new Set(g.rows.map(r=>r.district||''))].join(' '),rootCause:causes.join(' / '),breachOutcome:g.breached>0?'Yes':g.slaUnrecorded>0?'Unrecorded':'No'};
   });
   const minimum=Number(minTickets)===3?3:0;
   if(minimum)rows=rows.filter(row=>row.tickets>=minimum);
   const total=rows.length,needle=query.trim().toLowerCase();
   if(needle)rows=rows.filter(g=>[g.name,g.region,g.regionNames,g.district,g.rootCause,...g.rows.map(r=>r.site_name)].some(v=>String(v||'').toLowerCase().includes(needle)));
-  const key=['name','region','tickets','rootCause','breached','durationMinutes'].includes(sort)?sort:'tickets';
-  rows.sort((a,b)=>{const x=a[key],y=b[key];return (typeof x==='number'?x-y:String(x??'').localeCompare(String(y??'')))*(dir===1?1:-1)||a.name.localeCompare(b.name);});
-  return {title:periodTitle(report)+(minimum?' · 3+ '+(report.definition.impact==='NSA'?'tickets':'outages'):''),minTickets:minimum,total,rows,labels:rows.map(r=>r.name),series:[],lines:[],columns:[['COW ID','name'],['Region','region'],[report.definition.impact==='NSA'?'Tickets Counts':'Outages Counts','tickets'],['Root Cause','rootCause'],['Breaches SLA','breached']]};
+  const key=['name','region','tickets','rootCause','breached','durationMinutes','lastReportedDate'].includes(sort)?sort:'tickets';
+  rows.sort((a,b)=>{const x=a[key],y=b[key];if(key==='lastReportedDate'&&(!x||!y))return x?-1:y?1:a.name.localeCompare(b.name);return (typeof x==='number'?x-y:String(x??'').localeCompare(String(y??'')))*(dir===1?1:-1)||a.name.localeCompare(b.name);});
+  return {title:periodTitle(report)+(minimum?' · 3+ '+(report.definition.impact==='NSA'?'tickets':'outages'):''),minTickets:minimum,total,rows,labels:rows.map(r=>r.name),series:[],lines:[],columns:[['COW ID','name'],['Region','region'],[report.definition.impact==='NSA'?'Tickets Counts':'Outages Counts','tickets'],['Root Cause','rootCause'],['Breaches SLA','breached'],['Last reported date','lastReportedDate']]};
 }
 
 export function renderCowPerformanceTable(data,{sortHeader,sort,dir}={}){
-  return `<div class="data-table-wrap cow-performance-wrap"><table class="cow-performance-table"><caption>${esc(data.title)}</caption><thead><tr>${data.columns.map(([label,key])=>`<th scope="col"${key===sort?` aria-sort="${dir===1?'ascending':'descending'}"`:''}>${sortHeader?sortHeader(label,key):esc(label)}</th>`).join('')}</tr></thead><tbody>${data.rows.map(row=>`<tr><td><button class="cow-id-link" data-site="${esc(row.name)}">${esc(row.name)}</button></td><td>${esc(row.region)}</td><td>${count(row.tickets)}</td><td>${esc(row.rootCause)}</td><td>${row.breachOutcome}</td></tr>`).join('')||'<tr><td colspan="5" class="empty">No matching COWs.</td></tr>'}</tbody></table></div>`;
+  return `<div class="data-table-wrap cow-performance-wrap"><table class="cow-performance-table"><caption>${esc(data.title)}</caption><thead><tr>${data.columns.map(([label,key])=>`<th scope="col"${key===sort?` aria-sort="${dir===1?'ascending':'descending'}"`:''}>${sortHeader?sortHeader(label,key):esc(label)}</th>`).join('')}</tr></thead><tbody>${data.rows.map(row=>`<tr><td><button class="cow-id-link" data-site="${esc(row.name)}">${esc(row.name)}</button></td><td>${esc(row.region)}</td><td>${count(row.tickets)}</td><td>${esc(row.rootCause)}</td><td>${row.breachOutcome}</td><td>${row.lastReportedDate?'<time datetime="'+row.lastReportedDate+'">'+lastReportedLabel(row)+'</time>':'—'}</td></tr>`).join('')||'<tr><td colspan="${data.columns.length}" class="empty">No matching COWs.</td></tr>'}</tbody></table></div>`;
 }
 
 function wrap(value,limit){
@@ -40,8 +67,8 @@ function wrap(value,limit){
   }
   if(line)lines.push(line);return lines.length?lines:[''];
 }
-const widths=[160,135,195,420,190],limits=[13,10,16,39,16];
-function rowCells(row){return [row.name,row.region,count(row.tickets),row.rootCause,row.breachOutcome].map((v,i)=>wrap(v,limits[i]));}
+const widths=[140,95,160,345,140,220],limits=[13,10,15,31,12,20];
+function rowCells(row){return [row.name,row.region,count(row.tickets),row.rootCause,row.breachOutcome,lastReportedLabel(row)].map((v,i)=>wrap(v,limits[i]));}
 const rowHeight=row=>Math.max(36,Math.max(...rowCells(row).map(lines=>lines.length))*22+14);
 
 export function cowPerformanceSvg(data){

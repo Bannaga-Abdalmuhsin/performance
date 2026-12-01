@@ -1,5 +1,5 @@
 import {AVAILABILITY_CATEGORIES} from './availability.mjs?v=20261112aprootcause';
-import {cowPerformanceParts} from './site-table.mjs?v=20261112aprootcause';
+import {cowPerformanceParts} from './site-table.mjs?v=20261201lastreported';
 import {num,summarize,ROOT_CAUSE_GROUPS} from './core.mjs?v=20261112aprootcause';
 import {comparisonGroups,change,durationBucket,monthRange,shiftReviewDate,DURATION_BUCKETS} from './analysis.mjs?v=20261112aprootcause';
 

@@ -15,7 +15,7 @@ const report=(source=records,id='weekly-sa',selection=state)=>buildReport(source
 test('COW table uses the selected period, actual fault counts, canonical causes and Exceeded TIME',()=>{
  const data=cowPerformanceData(report());
  assert.match(data.title,/Outages Week #42/);assert.match(data.title,/11 Oct 2026/);assert.match(data.title,/17 Oct 2026/);
- assert.deepEqual(data.columns.map(c=>c[0]),['COW ID','Region','Outages Counts','Root Cause','Breaches SLA']);
+ assert.deepEqual(data.columns.map(c=>c[0]),['COW ID','Region','Outages Counts','Root Cause','Breaches SLA','Last reported date']);
  assert.equal(data.rows.reduce((sum,r)=>sum+r.tickets,0),5);assert.equal(data.rows[0].name,'COW009');assert.equal(data.rows[0].tickets,3);
  assert.equal(data.rows[0].region,'SR');assert.equal(data.rows[0].rootCause,'Generator / PMR');assert.equal(data.rows[0].breachOutcome,'Yes');
  assert.equal(data.rows.find(r=>r.name==='COW720').breachOutcome,'No');assert.equal(data.rows.find(r=>r.name==='COWUNKNOWN').breachOutcome,'Unrecorded');
@@ -36,7 +36,7 @@ test('COW search, column sorting and source data are preserved',()=>{
  assert.deepEqual(cowPerformanceData(source,{sort:'name',dir:1}).labels,['COW009','COW720','COWUNKNOWN']);assert.deepEqual(cowPerformanceData(source,{sort:'breached',dir:-1}).labels,['COW009','COW720','COWUNKNOWN']);
  assert.equal(JSON.stringify(records),before);
 });
-test('HTML and exported SVG escape source text and display the compact five-column table',()=>{
+test('HTML and exported SVG escape source text and display the compact six-column table',()=>{
  const chart=cowPerformanceChart(report([row('html',{site_id:'<COW>&"',region:'<Region>&'})])),html=renderCowPerformanceTable(chart.data);
  assert.match(html,/<caption>Outages Week #42/);assert.match(html,/scope="col"/);assert.match(html,/data-site="&lt;COW&gt;&amp;&quot;"/);assert.ok(!html.includes('<COW>'));assert.ok(!html.includes('Restore hrs'));assert.ok(!html.includes('Recurring'));
  assert.match(chart.svg,/&lt;Region&gt;&amp;/);assert.ok(!/NaN|undefined|Infinity/.test(chart.svg));
@@ -68,4 +68,29 @@ test('3+ outage PDF table exports all qualifying COWs beyond pagination and igno
  const parts=exportChartRows(selectExportItems(manifest,[chart.id])).flatMap(r=>r.charts);assert.deepEqual(parts.flatMap(p=>p.data.labels),chart.data.labels);assert.equal(parts.length,3);assert(parts.every(p=>p.svg.includes('3+ outages')));
  const searched=createDashboardExport({records:source,state:{...selected,query:'COW030'},meta});assert.deepEqual(searched.items.find(i=>i.chart?.kind==='table').chart.data.labels,['COW030']);assert.deepEqual(searched.selectedFilters,['COW table: 3+ outages','Search: COW030']);
  const normal=createDashboardExport({records:source,state:{...selected,view:'weekly-sa'},meta});assert.deepEqual(normal.selectedFilters,[]);assert.equal(normal.report.now.summary.tickets,95);
+});
+
+test('last reported date uses the latest source reporting date per COW within the selected scope',()=>{
+ const serial=(date)=>(Date.parse(date+'T00:00:00Z')-Date.UTC(1899,11,30))/86400000;
+ const source=[
+  row('first',{reported_date:String(serial('2026-10-11')+.5)}),
+  row('second',{reported_date:String(serial('2026-10-15'))}),
+  row('late-parent',{reported_date:String(serial('2026-10-16')),parent_tt:'PR0001'}),
+  row('other-period',{created_date:'2026-10-25',reported_date:String(serial('2026-10-25'))}),
+  row('source-json',{site_id:'COWOTHER',source_data:{'Reported Date':serial('2026-10-13')}}),
+  row('missing',{site_id:'COWNODATE',reported_date:null}),
+  row('invalid',{site_id:'COWNODATE',reported_date:'2026-02-30'}),
+  row('offset',{site_id:'COWTIME',reported_date:'2026-10-12T22:30:00Z'}),
+ ];
+ const data=cowPerformanceData(report(source)),bySite=new Map(data.rows.map(row=>[row.name,row]));
+ assert.equal(bySite.get('COW009').lastReportedDate,'2026-10-15');
+ assert.equal(bySite.get('COWOTHER').lastReportedDate,'2026-10-13');
+ assert.equal(bySite.get('COWTIME').lastReportedDate,'2026-10-13');
+ assert.equal(bySite.get('COWNODATE').lastReportedDate,null);
+ for(const dir of [1,-1])assert.equal(cowPerformanceData(report(source),{sort:'lastReportedDate',dir}).rows.at(-1).name,'COWNODATE');
+ assert.deepEqual(cowPerformanceData(report(source),{sort:'lastReportedDate',dir:-1}).labels,['COW009','COWOTHER','COWTIME','COWNODATE']);
+ const html=renderCowPerformanceTable(data);assert.match(html,/Last reported date/);assert.match(html,/<time datetime="2026-10-15">15 Oct 2026<\/time>/);assert.ok(!html.includes('Invalid Date'));
+ const filtered=cowPerformanceData(buildReport(source,{...state,site_id:'COW009'}, {},meta,'weekly-sa'));assert.deepEqual(filtered.labels,['COW009']);assert.equal(filtered.rows[0].lastReportedDate,'2026-10-15');
+ const manifest=createDashboardExport({records:source,state,meta}),chart=manifest.items.find(item=>item.chart?.kind==='table').chart;
+ assert.equal(chart.data.columns.at(-1)[0],'Last reported date');assert.equal(chart.data.rows.find(row=>row.name==='COW009').lastReportedDate,'2026-10-15');assert.match(chart.svg,/15 Oct 2026/);
 });
