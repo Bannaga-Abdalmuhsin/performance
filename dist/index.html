@@ -6,7 +6,17 @@
   <meta name="theme-color" content="#4f008c"><meta name="robots" content="noindex,nofollow">
   <title>stc COW · Performance review</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css?v=20261201lastreported">
-  <script src="config.js?v=20261018login"></script><script type="module" src="app.mjs?v=20261209ticketstatus"></script>
+  <script src="config.js?v=20261018login"></script><script type="module" src="app.mjs?v=20261209selector"></script>
+  <style>
+    .performance-options{display:grid;gap:12px;margin:20px 0}
+    .performance-options button,.performance-options a{display:block;width:100%;box-sizing:border-box;text-align:left;padding:14px;border:1px solid #d8c7e8;border-radius:12px;background:#f7f2fb;color:#4f008c;font:inherit;text-decoration:none;cursor:pointer}
+    .performance-options strong,.performance-options span{display:block}
+    .performance-options span{margin-top:5px;color:#4e4259;font-size:.88rem}
+    .performance-options a:hover,.performance-options button:hover{background:#efe3f7}
+    .performance-options :focus-visible,.performance-back:focus-visible{outline:2px solid #4f008c;outline-offset:3px}
+    .performance-back{color:inherit;font-size:.8rem;white-space:nowrap}
+    @media(max-width:480px){.performance-back{white-space:normal}}
+  </style>
 </head>
 <body>
 <main id="login-screen" class="auth-screen" aria-labelledby="login-title">
@@ -51,7 +61,7 @@
   </div>
 </aside>
 <div class="app-shell">
-  <header class="topbar"><div class="breadcrumbs"><button type="button" class="icon-button menu-toggle" id="menu-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="Show menu" title="Show menu" hidden><span data-icon="menu" aria-hidden="true"></span><span class="menu-toggle-label">Show menu</span></button><span>stc COW</span><span class="crumb-slash">/</span><b>Performance</b></div><div class="topbar-right"><span class="small-tag">COW PERFORMANCE</span><button class="account" id="account-button" title="User settings"><span data-icon="user"></span><span id="account-name">Review workspace</span><span data-icon="chevron"></span></button></div></header>
+  <header class="topbar"><div class="breadcrumbs"><button type="button" class="icon-button menu-toggle" id="menu-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="Show menu" title="Show menu" hidden><span data-icon="menu" aria-hidden="true"></span><span class="menu-toggle-label">Show menu</span></button><span>stc COW</span><span class="crumb-slash">/</span><b>Performance</b></div><div class="topbar-right"><a class="performance-back" href="/">Back to selector</a><span class="small-tag">CMR PERFORMANCE</span><button class="account" id="account-button" title="User settings"><span data-icon="user"></span><span id="account-name">Review workspace</span><span data-icon="chevron"></span></button></div></header>
   <main id="main" tabindex="-1">
     <div class="page-heading"><div><div class="eyebrow">OPERATIONAL EXCELLENCE</div><h1 id="page-title">Monthly performance</h1><p id="page-subtitle">COW passive infrastructure performance, in focus.</p></div><div class="heading-actions"><button class="button primary" id="export-pdf"><span data-icon="file"></span>Export PDF</button></div></div>
     <div class="source-notice" id="source-notice" role="status" hidden><span class="spinner"></span>Reading performance data…</div>
@@ -87,3 +97,4 @@
 </div>
 <div class="toast" id="toast" role="status" hidden></div>
 </body></html>
+
