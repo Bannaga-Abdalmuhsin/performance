@@ -162,7 +162,47 @@ function connectionPanel(){
   return `<section class="panel connection-panel"><div class="panel-title"><div><h2>${signedIn?'Performance access':'Sign in to performance'}</h2><p>${signedIn?'Sign-in succeeded. Dashboard access requires an assigned performance role.':'Use your existing Supabase user email and password.'}</p></div></div><form class="form-grid" id="connection-form" aria-busy="${authBusy}">${connectionError?`<div class="warning-inline" role="alert">${e(connectionError)}</div>`:''}${signedIn?`<p class="status-line">Signed in as <strong>${e(db.session.user?.email||'Your account')}</strong></p><div class="connection-actions"><button class="button primary" type="submit" ${disabled}>Check access & open dashboard</button><button type="button" class="button secondary" id="logout-db" ${disabled}>Sign out</button><button type="button" class="button secondary" id="open-user-settings" ${disabled}>User settings</button></div>`:`<label>Work email<input id="db-email" type="email" autocomplete="username" required value="${e(accountEmail)}" placeholder="you@company.com" ${disabled}></label><label>Password<input id="db-password" type="password" autocomplete="current-password" required ${disabled}></label><button class="button primary" type="submit" ${disabled}>${icon('lock')}${authBusy?'Signing in…':'Sign in & open dashboard'}</button>`}<input type="hidden" id="project-url" value="${e(url)}"><input type="hidden" id="project-key" value="${e(key)}"></form></section>`;
 }
 function settingsView(){return db?.session?renderUserSettings(db.session.user,member):`<div class="user-settings-signin">${connectionPanel()}</div>`;}
+let choosingPerformance=false;
+function showPerformanceSelector(){
+  choosingPerformance=true;
+  connectionError='';
+  history.replaceState(null,'','#selector');
+}
+async function openCmr(){
+  if(authBusy||!choosingPerformance)return;
+  authBusy=true;connectionError='';render();
+  try{
+    await loadDatabase();
+    choosingPerformance=false;
+    navigate('overview');
+  }catch(error){
+    connectionError=error.message;
+    render();
+  }finally{
+    authBusy=false;
+    render();
+  }
+}
 function render(){
+  if(choosingPerformance&&db?.session){
+    const dashboard=$('#dashboard-shell'),login=$('#login-screen');
+    dashboard.hidden=dashboard.inert=true;
+    login.hidden=login.inert=false;
+    document.title='Select performance · stc COW';
+    $('#login-status').hidden=true;
+    $('#login-content').innerHTML=`<section class="panel connection-panel performance-selector" aria-labelledby="selector-title">
+      <h2 id="selector-title">Select performance</h2>
+      <p>Choose a dashboard to open with your account.</p>
+      <div class="performance-options">
+        <button type="button" id="open-cmr" ${authBusy?'disabled':''}><strong>CMR Performance</strong><span>Service performance and incident analysis</span></button>
+        <a href="/pmr/" ${authBusy?'inert':''}><strong>PMR Performance</strong><span>Maintenance results, equipment findings and audit compliance</span></a>
+      </div>
+      ${authBusy?'<p role="status">Loading CMR Performance…</p>':''}
+      ${connectionError?`<p class="source-notice warn" role="alert">${e(connectionError)}</p>`:''}
+      <button type="button" class="text-button" id="logout-db" ${authBusy?'disabled':''}>Sign out</button>
+    </section>`;
+    return;
+  }
   const unlocked=dashboardAccessible();$('#dashboard-shell').hidden=!unlocked;$('#dashboard-shell').inert=!unlocked;$('#login-screen').hidden=unlocked;$('#login-screen').inert=unlocked;
   if(!unlocked){const account=!!db?.session&&state.view==='settings';document.title=account?'User settings · stc COW':'Sign in · stc COW';$('#content').innerHTML='';$('#login-content').innerHTML=account?`<button type="button" class="text-button account-back" id="return-to-sign-in">← Back to sign-in</button>${settingsView()}`:connectionPanel();$('#login-status').hidden=!authBusy||!!connectionError;fillIcons($('#login-content'));history.replaceState(null,'',account?'#settings':'#login');return;}
   $('#login-content').innerHTML='';$('#login-status').innerHTML='';$('#login-status').hidden=true;
@@ -224,11 +264,12 @@ async function loadDatabase(){
 async function connect(form){
   if(authBusy)return;const button=form.querySelector('[type="submit"]'),url=$('#project-url').value.trim(),key=$('#project-key').value.trim(),password=$('#db-password')?.value||'';
   accountEmail=$('#db-email')?.value?.trim()||db?.session?.user?.email||accountEmail;if($('#db-password'))$('#db-password').value='';button.disabled=true;connectionError='';authBusy=true;notice(`<span class="spinner"></span><span>Signing in to your performance workspace…</span>`);render();
-  try{if(!db||db.url!==url||db.key!==key){member=null;db=new PerformanceDatabase(url,key);}localStorage.setItem('performance-project-url',url);localStorage.setItem('performance-project-key',key);if(!db.session){await db.login(accountEmail,password);render();}await loadDatabase();navigate('overview');toast('Performance data loaded from PostgreSQL.');}
+  try{if(!db||db.url!==url||db.key!==key){member=null;db=new PerformanceDatabase(url,key);}localStorage.setItem('performance-project-url',url);localStorage.setItem('performance-project-key',key);if(!db.session)await db.login(accountEmail,password);await db.getUser();showPerformanceSelector();}
   catch(err){connectionError=err.message;toast(err.message);notice(`${icon('alert')}<span>${e(err.message)}${data?' The previously loaded source remains in view.':''}</span>`,'warn');}
   finally{authBusy=false;button.disabled=false;render();}
 }
 async function signOut(){
+  choosingPerformance=false;
   sessionTracker.stop();
   clearInterval(refreshTimer);refreshTimer=null;authBusy=true;accountEmail=db?.session?.user?.email||accountEmail;member=null;data=null;state.view='settings';recordsById.clear();source='none';
   for(const id of ['detail-dialog','chart-dialog']){const dialog=$('#'+id);if(dialog.open)dialog.close();}
@@ -237,6 +278,7 @@ async function signOut(){
 }
 document.addEventListener('click',async(ev)=>{
   const b=ev.target.closest('button,a');if(!b)return;if(b.closest?.('.bi-chart-row,.bi-kpis,.bi-chart-dialog'))ev.preventDefault();
+  if(b.id==='open-cmr'){await openCmr();return;}
   if(!dashboardAccessible()&&!['logout-db','open-user-settings','return-to-sign-in'].includes(b.id))return;
   try{
     if(b.id==='open-user-settings'){navigate('settings');return;}
@@ -297,9 +339,10 @@ async function startup(){
   fillIcons();syncMenu();$('#export-pdf').disabled=true;
   if(titles[location.hash.slice(1)]){state.view=location.hash.slice(1);if(REPORTS[state.view])state.reportView=state.view;}
   const {key,url}=configuredConnection();
-  if(key){try{db=new PerformanceDatabase(url,key);if(db.session){authBusy=true;notice(`<span class="spinner"></span><span>Restoring your performance session…</span>`);render();await loadDatabase();history.replaceState(null,'','#'+state.view);return;}}catch(err){connectionError=err.message;notice(`${icon('alert')}<span>${e(err.message)}</span>`,'warn');toast(err.message);}finally{authBusy=false;render();}}
+  if(key){try{db=new PerformanceDatabase(url,key);if(db.session){authBusy=true;notice(`<span class="spinner"></span><span>Restoring your performance session…</span>`);const requested=location.hash.slice(1);render();if(titles[requested]){await loadDatabase();history.replaceState(null,'','#'+state.view);}else{await db.getUser();showPerformanceSelector();}return;}}catch(err){connectionError=err.message;notice(`${icon('alert')}<span>${e(err.message)}</span>`,'warn');toast(err.message);}finally{authBusy=false;render();}}
   if(config.privateSnapshot){try{const r=await fetch(config.privateSnapshot);if(!r.ok)throw new Error('The private source snapshot could not be loaded.');const blob=await r.blob(),head=new Uint8Array(await blob.slice(0,2).arrayBuffer());const text=head[0]===31&&head[1]===139?await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).text():await blob.text();setData(JSON.parse(text),'snapshot');return;}catch(err){toast(err.message);}}
   notice(`${icon('lock')}<span>${e(connectionError||(key?'Sign in to load the latest performance data.':'Connect your PostgreSQL project to load performance records.'))}</span>`,connectionError?'warn':'');render();
 }
 export const ready=startup();
 export {state,setData,render,navigate};
+
