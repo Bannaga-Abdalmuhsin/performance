@@ -22,6 +22,32 @@ export function slaOutcome(row){
   }
   return 'unrecorded';
 }
+
+export function ticketClosedDate(row){
+  const owns=(key)=>Object.hasOwn(row??{},key)&&row[key]!==undefined;
+  const raw=owns('closed_date')?row.closed_date:owns('performance_closed_date')?row.performance_closed_date:
+    Object.hasOwn(row?.source_data??{},'Closed Date')?row.source_data['Closed Date']:
+    owns('Closed Date')?row['Closed Date']:row?.closed_at;
+  if(raw===null||raw===undefined||typeof raw==='boolean')return null;
+  const value=String(raw).trim();
+  if(!value||value.startsWith('#'))return null;
+  if(/^\d+(?:\.\d+)?$/.test(value)){
+    const serial=Number(value);
+    return serial>30000&&serial<80000?new Date(Date.UTC(1899,11,30)+Math.floor(serial)*86400000).toISOString().slice(0,10):null;
+  }
+  const iso=value.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ].*)?$/),slash=value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})(?:[T ].*)?$/);
+  if(!iso&&!slash)return null;
+  const [year,month,day]=iso?iso.slice(1).map(Number):slash[3].length===2?[2000+Number(slash[3]),Number(slash[1]),Number(slash[2])]:[Number(slash[3]),Number(slash[2]),Number(slash[1])];
+  const date=new Date(Date.UTC(year,month-1,day));
+  if(date.getUTCFullYear()!==year||date.getUTCMonth()!==month-1||date.getUTCDate()!==day)return null;
+  if(iso&&value.length>10){
+    const normalized=value.replace(' ','T')+(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)?'':'+03:00'),time=Date.parse(normalized);
+    return Number.isFinite(time)?new Date(time+3*3600000).toISOString().slice(0,10):null;
+  }
+  return date.toISOString().slice(0,10);
+}
+export function ticketStatus(row){return ticketClosedDate(row)?'Closed':'Open';}
+
 const technicalFields=new Set(['#','id','source_key','source_row','source_data','deduplication','quality_flags','import_id','updated_at']);
 const cellError=/^#(?:ERR|REF!|N\/A|VALUE!|DIV\/0!|NAME\?|NUM!|NULL!|SPILL!|CALC!)/i;
 export function rowRichness(row) {
@@ -100,8 +126,8 @@ export function scopeFilter(records, filters={}, profile={}) {
 export function summarize(records) {
   records=analysisRecords(records);
   const durations=records.map(r=>r.duration_minutes).filter(num);
-  let slaWithin=0,breached=0;
-  for(const row of records){const outcome=slaOutcome(row);if(outcome==='within')slaWithin++;else if(outcome==='exceeded')breached++;}
+  let slaWithin=0,breached=0,closedTickets=0;
+  for(const row of records){if(ticketClosedDate(row))closedTickets++;const outcome=slaOutcome(row);if(outcome==='within')slaWithin++;else if(outcome==='exceeded')breached++;}
   const slaEligible=slaWithin+breached;
   const sites=new Map();
   for(const r of records) if(r.site_id) sites.set(r.site_id,(sites.get(r.site_id)||0)+1);
@@ -114,6 +140,7 @@ export function summarize(records) {
     breached,slaWithin,slaEligible,slaUnrecorded:records.length-slaEligible,
     slaCompliance:slaEligible?slaWithin/slaEligible*100:null,slaExceedanceRate:slaEligible?breached/slaEligible*100:null,
     slaExcluded:records.filter(r=>r.sla_excluded).length,
+    openTickets:records.length-closedTickets,closedTickets,
     uncleared:records.filter(r=>!r.cleared_at).length,
     impactMinutes:validImpact.length?sum(validImpact.map(r=>(Date.parse(r.impact_finish)-Date.parse(r.impact_start))/60000)):null,
     impactCount:validImpact.length,

@@ -17,6 +17,7 @@ test('database reads include Exceeded TIME and column AP without loading all sou
   assert.ok(fields.includes('exceeded_time'));
   assert.ok(fields.includes('root_cause_details:source_data->>"Root Cause Details"'));
   assert.ok(fields.includes('reported_date:source_data->>"Reported Date"'));
+  assert.ok(fields.includes('closed_date:source_data->>"Closed Date"'));
   assert.ok(!fields.includes('source_data'));
   return page++===0?[{id:'a',exceeded_time:'NOT EXCEED',sla_breached:true,root_cause:'Generator Issue',root_cause_details:'PMR'},{id:'b',exceeded_time:'0.01',sla_breached:false}]:[];
  });const data=await db.load();assert.deepEqual(data.records.map(slaOutcome),['within','exceeded']);assert.equal(ticketRootCauseGroup(data.records[0]),'PMR');

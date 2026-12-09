@@ -130,3 +130,24 @@ test('site count control filters the real table, resets pagination, and leaves a
  app.state.siteMinTickets=3;app.navigate('overview');assert.match(elements.get('#content').innerHTML,/5<small>tickets/);
  Object.assign(app.state,prior);app.setData(dataset,'snapshot');app.navigate('overview');
 });
+
+test('ticket register and detail use Closed Date even when the ticket was cleared',async()=>{
+ const prior=JSON.parse(JSON.stringify(app.state));
+ const source={meta:{...dataset.meta,record_count:2},records:[
+  record('OPEN-CLEARED',{cleared_at:'2026-08-01T12:00:00+03:00',closed_date:null}),
+  record('CLOSED-DATED',{cleared_at:'2026-08-01T12:00:00+03:00',closed_date:'2026-08-02'})
+ ]};
+ Object.assign(app.state,{followLatest:false,allYears:false,period:'2026-08',year:2026,week:31,reviewRanges:{},region:'all',district:'all',vendor:'all',severity:'all',site_label:'all',root_cause:'all',site_id:'all',duration_bucket:'all',query:'',page:0});
+ app.setData(source,'snapshot');app.navigate('overview');app.navigate('tickets');
+ const html=elements.get('#content').innerHTML;
+ assert.match(html,/<th>Status<\/th>/);
+ const open=html.split('<tr>').find(row=>row.includes('OPEN-CLEARED'));
+ const closed=html.split('<tr>').find(row=>row.includes('CLOSED-DATED'));
+ assert.match(open,/>Open<\/span>/);assert.ok(!open.includes('>Closed</span>'));
+ assert.match(closed,/>Closed<\/span>/);
+ const button=new Element();button.dataset={ticket:'OPEN-CLEARED|COW001'};
+ for(const listener of events.click)await listener({target:{closest:selector=>selector==='button,a'?button:null}});
+ const detail=elements.get('#detail-content').innerHTML;
+ assert.match(detail,/Status/);assert.match(detail,/>Open</);assert.match(detail,/Closed date/);
+ Object.assign(app.state,prior);app.setData(dataset,'snapshot');app.navigate('overview');
+});

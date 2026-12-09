@@ -1,5 +1,5 @@
-import {num, sum, summarize, scopeFilter, previousMonth, vendorGroup,siteLabelGroup,ticketRootCauseGroup,analysisRecords} from './core.mjs?v=20261112aprootcause';
-import {prepareAvailability} from './availability.mjs?v=20261112aprootcause';
+import {num, sum, summarize, scopeFilter, previousMonth, vendorGroup,siteLabelGroup,ticketRootCauseGroup,analysisRecords} from './core.mjs?v=20261209ticketstatus';
+import {prepareAvailability} from './availability.mjs?v=20261209ticketstatus';
 const DAY=86400000;
 const iso=d=>new Date(d).toISOString().slice(0,10);
 const utc=s=>Date.parse(s+'T00:00:00Z');

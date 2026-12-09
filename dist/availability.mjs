@@ -1,4 +1,4 @@
-import {isAnalysisRecord} from './core.mjs?v=20261112aprootcause';
+import {isAnalysisRecord,ticketClosedDate} from './core.mjs?v=20261209ticketstatus';
 
 const DAY=86400000, DAY_MINUTES=24*60, RIYADH_OFFSET=3*3600000;
 export const AVAILABILITY_CATEGORIES=[
@@ -16,18 +16,7 @@ export function nodeCategory(value){
 }
 const sourceClass=row=>nodeCategory(row.performance_node_classification??row.source_data?.['Node Classification']??row['Node Classification']);
 
-function hasClosedDate(row){
-  const value=String(row.performance_closed_date??row.closed_at??row.source_data?.['Closed Date']??row['Closed Date']??'').trim();
-  const serial=Number(value);
-  if(Number.isFinite(serial))return serial>30000&&serial<80000;
-  const iso=value.match(/^(\d{4})-(\d{2})-(\d{2})(?=$|[ T])/);
-  const slash=value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})(?=$|[ T])/);
-  if(!iso&&!slash)return false;
-  const [y,m,d]=iso?iso.slice(1,4).map(Number):slash[3].length===2?[2000+Number(slash[3]),Number(slash[1]),Number(slash[2])]:[Number(slash[3]),Number(slash[2]),Number(slash[1])];
-  const date=new Date(Date.UTC(y,m-1,d));
-  return date.getUTCFullYear()===y&&date.getUTCMonth()===m-1&&date.getUTCDate()===d;
-}
-const closedOutage=row=>row.service_impact==='Outage'&&isAnalysisRecord(row)&&hasClosedDate(row);
+const closedOutage=row=>row.service_impact==='Outage'&&isAnalysisRecord(row)&&ticketClosedDate(row)!==null;
 
 function intervals(range,from,to){
   const parts=(Array.isArray(range)?range:range?.ranges||[range]).map(r=>{
