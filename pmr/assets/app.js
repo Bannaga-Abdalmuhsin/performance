@@ -853,7 +853,7 @@ async function openSharedPmr(){
   $('signIn').querySelectorAll('label,button').forEach(el=>{el.hidden=true;});
   authBusy(true,'Checking your performance session…');
   try {
-    const {PerformanceDatabase}=await import('../dist/database.mjs?v=20261209ticketstatus');
+    const {PerformanceDatabase}=await import('/dist/database.mjs?v=20261209ticketstatus');
     sharedDatabase=new PerformanceDatabase(API,KEY);
     if(!sharedDatabase.session){location.replace('/');return;}
     await sharedDatabase.getUser();
