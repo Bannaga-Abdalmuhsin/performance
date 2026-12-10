@@ -57,7 +57,7 @@ const column = index => {
   for (let n = index + 1; n; n = Math.floor((n - 1) / 26)) result = String.fromCharCode(65 + (n - 1) % 26) + result;
   return result;
 };
-function sheetXml({ headers, rows, widths = [], percentages = [] }) {
+function sheetXml({ headers, rows, widths = [], percentages = [], chart }) {
   const lines = [headers, ...rows].map((row, i) => '<row r="' + (i + 1) + '">' + row.map((value, j) => {
     if (value == null) return '';
     const address = column(j) + (i + 1);
@@ -66,15 +66,41 @@ function sheetXml({ headers, rows, widths = [], percentages = [] }) {
     }
     return '<c r="' + address + '" t="inlineStr"' + (i === 0 ? ' s="1"' : '') + '><is><t xml:space="preserve">' + xml(String(value).slice(0, 32767)) + '</t></is></c>';
   }).join('') + '</row>').join('');
-  return '<worksheet xmlns="' + main + '"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>' +
+  return '<worksheet xmlns="' + main + '" xmlns:r="' + office + '"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>' +
     headers.map((name, i) => '<col min="' + (i+1) + '" max="' + (i+1) + '" width="' + (widths[i] || Math.max(14, name.length + 2)) + '" customWidth="1"/>').join('') +
-    '</cols><sheetData>' + lines + '</sheetData><autoFilter ref="A1:' + column(headers.length - 1) + (rows.length + 1) + '"/></worksheet>';
+    '</cols><sheetData>' + lines + '</sheetData><autoFilter ref="A1:' + column(headers.length - 1) + (rows.length + 1) + '"/>' + (chart ? '<drawing r:id="rId1"/>' : '') + '</worksheet>';
 }
 const styles = '<styleSheet xmlns="' + main + '"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF4F008C"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="10" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+const drawingNs = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+const sheetDrawingNs = 'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing';
+const chartNs = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
+function makeChart(sheet) {
+  const name = "'" + sheet.name.replaceAll("'", "''") + "'!", last = sheet.rows.length + 1;
+  const categories = sheet.rows.map((r,i)=>'<c:pt idx="'+i+'"><c:v>'+xml(r[0])+'</c:v></c:pt>').join('');
+  const series = sheet.headers.slice(1).map((header,i)=>{
+    const key=column(i+1), values=sheet.rows.map((r,j)=>'<c:pt idx="'+j+'"><c:v>'+Number(r[i+1])+'</c:v></c:pt>').join('');
+    const points='<c:ptCount val="'+sheet.rows.length+'"/>';
+    const fill=['4F008C','009C83','FF375E'][i%3];
+    return '<c:ser><c:idx val="'+i+'"/><c:order val="'+i+'"/><c:tx><c:v>'+xml(header)+'</c:v></c:tx><c:spPr><a:solidFill><a:srgbClr val="'+fill+'"/></a:solidFill></c:spPr>'+
+      '<c:cat><c:strRef><c:f>'+xml(name+'$A$2:$A$'+last)+'</c:f><c:strCache>'+points+categories+'</c:strCache></c:strRef></c:cat>'+
+      '<c:val><c:numRef><c:f>'+xml(name+'$'+key+'$2:$'+key+'$'+last)+'</c:f><c:numCache><c:formatCode>0</c:formatCode>'+points+values+'</c:numCache></c:numRef></c:val></c:ser>';
+  }).join('');
+  const title='<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>'+xml(sheet.chart)+'</a:t></a:r></a:p></c:rich></c:tx><c:layout/><c:overlay val="0"/></c:title>';
+  const catAxis='<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="b"/><c:tickLblPos val="nextTo"/><c:crossAx val="2"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx>';
+  const valAxis='<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/><c:min val="0"/></c:scaling><c:axPos val="l"/><c:majorGridlines/><c:numFmt formatCode="0" sourceLinked="0"/><c:tickLblPos val="nextTo"/><c:crossAx val="1"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>';
+  return '<c:chartSpace xmlns:c="'+chartNs+'" xmlns:a="'+drawingNs+'"><c:chart>'+title+'<c:plotArea><c:layout/><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>'+series+'<c:axId val="1"/><c:axId val="2"/></c:barChart>'+catAxis+valAxis+'</c:plotArea>'+
+    (sheet.headers.length>2?'<c:legend><c:legendPos val="b"/><c:layout/><c:overlay val="0"/></c:legend>':'')+'<c:plotVisOnly val="1"/></c:chart></c:chartSpace>';
+}
+function makeDrawing(sheet,i) {
+  return '<xdr:wsDr xmlns:xdr="'+sheetDrawingNs+'" xmlns:a="'+drawingNs+'"><xdr:oneCellAnchor><xdr:from><xdr:col>'+ (sheet.headers.length+1)+'</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="6200000" cy="3300000"/>'+
+    '<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="'+i+'" name="PMR chart"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="'+chartNs+'"><c:chart xmlns:c="'+chartNs+'" xmlns:r="'+office+'" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>';
+}
 export function workbook(sheets) {
   const list = sheets.map((sheet, i) => [sheet, i + 1]);
+  const chartList=list.filter(([sheet])=>sheet.chart);
+  const chartTypes=chartList.map(([,i])=>'<Override PartName="/xl/drawings/drawing'+i+'.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart'+i+'.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>').join('');
   const types = '<Types xmlns="' + packageNs + '/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
-    list.map(([,i]) => '<Override PartName="/xl/worksheets/sheet' + i + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '</Types>';
+    list.map(([,i]) => '<Override PartName="/xl/worksheets/sheet' + i + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>') .join('') + chartTypes + '</Types>';
   const rel = (id, type, target) => '<Relationship Id="' + id + '" Type="' + office + '/' + type + '" Target="' + target + '"/>';
   const relationships = content => '<Relationships xmlns="' + packageNs + '/relationships">' + content + '</Relationships>';
   return zip([
@@ -84,7 +110,13 @@ export function workbook(sheets) {
       list.map(([s,i]) => '<sheet name="' + xml(s.name) + '" sheetId="' + i + '" r:id="rId' + i + '"/>').join('') + '</sheets></workbook>'],
     ['xl/_rels/workbook.xml.rels', relationships(list.map(([,i]) => rel('rId' + i, 'worksheet', 'worksheets/sheet' + i + '.xml')).join('') + rel('rIdStyles', 'styles', 'styles.xml'))],
     ['xl/styles.xml', styles],
-    ...list.map(([s,i]) => ['xl/worksheets/sheet' + i + '.xml', sheetXml(s)])
+    ...list.map(([s,i]) => ['xl/worksheets/sheet' + i + '.xml', sheetXml(s)]),
+    ...chartList.flatMap(([s,i])=>[
+      ['xl/worksheets/_rels/sheet'+i+'.xml.rels',relationships(rel('rId1','drawing','../drawings/drawing'+i+'.xml'))],
+      ['xl/drawings/drawing'+i+'.xml',makeDrawing(s,i)],
+      ['xl/drawings/_rels/drawing'+i+'.xml.rels',relationships(rel('rId1','chart','../charts/chart'+i+'.xml'))],
+      ['xl/charts/chart'+i+'.xml',makeChart(s)]
+    ])
   ]);
 }
 export function saveWorkbook(name, sheets) {
