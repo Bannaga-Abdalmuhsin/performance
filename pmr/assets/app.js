@@ -83,8 +83,8 @@ const VIEWS = {
   sites: { group: 'Performance', title: 'Site Performance', icon: 'pin', month: true, lede: 'Find a site by ID and review its ETL counts for the selected month.' },
   register: { group: 'Performance', title: 'ETL Register', icon: 'list', month: true, lede: 'Individual ETL tests for the selected month or all months.' },
   equipment: { group: 'Resolution', title: 'Equipment Resolution', icon: 'hex', month: true, noDistrict: true, lede: 'Open findings across six equipment systems. Select an axis to filter the tracker.' },
-  capex: { group: 'Resolution', title: 'stc CAPEX', icon: 'coin', month: true, noDistrict: true, lede: 'Findings classified as capital expenditure, accountable to stc.' },
-  opex: { group: 'Resolution', title: 'ACES OPEX', icon: 'wrench', month: true, noDistrict: true, lede: 'Findings classified as operating expenditure, accountable to ACES.' },
+  capex: { group: 'Resolution', title: 'stc CAPEX', icon: 'coin', month: true, lede: 'Failed ETLs linked to Asset Management CAPEX requests, accountable to stc.' },
+  opex: { group: 'Resolution', title: 'ACES OPEX', icon: 'wrench', month: true, lede: 'Failed ETLs linked to Asset Management OPEX requests, accountable to ACES.' },
   compliance: { group: 'Audit', title: 'Compliance', icon: 'shield', lede: 'November audit scores and work-order closure by district.' },
   findings: { group: 'Audit', title: 'Audit Findings', icon: 'flag', lede: 'Corrective actions, evidence and validation status.' },
   workflow: { group: 'Audit', title: 'Approval Workflow', icon: 'steps', noScope: true, lede: 'The required PMR quality checks and approval roles.' }
@@ -617,6 +617,9 @@ function trackerCard(c, view, base, today) {
     { key: 'status', label: 'Resolution', render: r => statusBadge(r.status) },
     { key: 'mitigation_date', label: 'Target date', render: r => h('span', { style: 'display:grid;gap:4px;justify-items:start' }, fmtDate(r.mitigation_date), overdue(r, today) ? badge('Overdue', 'bad') : null) },
     { key: 'action_plan', label: 'Action plan', cls: 'wide', sortable: false, render: r => h('span', { class: 'clamp', title: r.action_plan ?? '' }, r.action_plan || '—') },
+    { key: 'fail_links', label: 'ETL links', sortable: false, render: r => h('button', { type: 'button', class: 'btn ghost sm',
+      onclick: () => { costSite = r.site_id; costPage = 0; $('cost-site').value = costSite; void loadFailedCosts(); $('cost-site').focus(); }
+    }, 'Find failed ETLs') },
     { key: 'id', label: 'Update', sortable: false, cls: 'act', render: r => h('button', { type: 'button', id: 'upd-' + r.id, class: 'btn sm', 'aria-label': 'Update finding ' + r.id + ' for ' + r.site_id, onclick: () => openEditor(r) }, 'Update') }
   ];
   const byOverdue = (a, b) => (overdue(b, today) ? 1 : 0) - (overdue(a, today) ? 1 : 0) || (b.issue_date ?? '').localeCompare(a.issue_date ?? '') || b.id - a.id;
@@ -628,32 +631,82 @@ function trackerCard(c, view, base, today) {
       compare: category ? byOverdue : byIssue,
       empty: emptyState('No findings match these filters', 'Clear the equipment, status or overdue filters, or widen the month and region.', h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { ui.dim = ui.status = ''; ui.overdue = false; render(); } }, 'Clear filters')) }));
 }
+let costPage = 0, costKey = '', costSequence = 0, costSite = '';
+function pageFailedCosts() {
+  return panel('Asset Management work orders for failed ETLs',
+    'Matches use site and equipment category. A linked request is a candidate for follow-up. Work-order status comes from Asset Management.',
+    h('div', { class: 'toolbar' },
+      h('label', { class: 'search' }, icon('search'), h('input', {
+        id: 'cost-site', type: 'search', value: costSite, placeholder: 'Search site ID', 'aria-label': 'Search failed ETLs by site',
+        onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); applyCostSite(); } }
+      })),
+      h('button', { class: 'btn', type: 'button', onclick: applyCostSite }, 'Apply')),
+    h('p', { id: 'cost-notice', class: 'notice', role: 'status' }),
+    h('div', { id: 'cost-rows' }),
+    h('div', { class: 'pager' }, h('span', { id: 'cost-page' }), h('span', { class: 'btns' },
+      h('button', { id: 'cost-prev', class: 'btn ghost sm', type: 'button', disabled: true, onclick: () => { costPage = Math.max(0, costPage - 1); void loadFailedCosts(); } }, 'Previous'),
+      h('button', { id: 'cost-next', class: 'btn ghost sm', type: 'button', disabled: true, onclick: () => { costPage++; void loadFailedCosts(); } }, 'Next'))));
+}
+function applyCostSite() {
+  costSite = $('cost-site').value.trim();
+  costPage = 0;
+  void loadFailedCosts();
+}
+async function loadFailedCosts() {
+  const view = currentView(), box = $('cost-rows');
+  if (!box || !session) return;
+  const filters = {
+    p_month: selectedMonth() || null, p_region: $('region').value || null,
+    p_district: view === 'equipment' ? null : $('district').value || null,
+    p_site: costSite || null, p_expense: view === 'capex' ? 'CAPEX' : view === 'opex' ? 'OPEX' : null
+  };
+  const key = JSON.stringify(filters);
+  if (key !== costKey) costPage = 0;
+  costKey = key;
+  const page = costPage, sequence = ++costSequence, auth = session;
+  const notice = $('cost-notice'), prev = $('cost-prev'), next = $('cost-next');
+  const current = () => sequence === costSequence && session === auth && $('cost-rows') === box;
+  notice.textContent = 'Loading failed ETLs…';
+  box.replaceChildren();
+  prev.disabled = next.disabled = true;
+  try {
+    const rows = await request('/rest/v1/rpc/pmr_failed_etl_work_orders', auth.access_token, { ...filters, p_offset: page * 50 });
+    if (!current()) return;
+    const display = rows.slice(0, 50);
+    const cols = [
+      { key: 'site', label: 'Site' }, { key: 'region', label: 'Region', render: r => label(r.region) },
+      { key: 'district', label: 'District', render: r => label(r.district) },
+      { key: 'month', label: 'PMR month', render: r => monthLabel(r.month) },
+      { key: 'request_id', label: 'PMR request' }, { key: 'etl_id', label: 'ETL' },
+      { key: 'test', label: 'Failed test', cls: 'wide', render: r => h('span', { class: 'clamp', title: r.test }, r.test) },
+      { key: 'equipment', label: 'Equipment', render: r => r.work_orders[0]?.element ?? r.equipment },
+      { key: 'work_orders', label: 'Asset Management requests', cls: 'wide', render: r => h('div', { class: 'two' },
+        ...r.work_orders.map(w => h('div', {}, badge(w.expense_type, 'info', true), ' #' + w.id + ' · ' +
+          (w.expense_type === 'CAPEX' ? 'stc' : 'ACES') + ' · ' + (w.workflow_status || label(w.status_group))))) }
+    ];
+    box.replaceChildren(display.length ? h('div', { class: 'scroll tall', tabindex: '0', role: 'region', 'aria-label': 'Failed ETL and work order results' }, buildTable(cols, display, { stack: true }))
+      : emptyState('No matching failed ETLs', 'Try another site, period or region.'));
+    $('cost-page').textContent = display.length ? 'Rows ' + count(page * 50 + 1) + '–' + count(page * 50 + display.length) : '0 results';
+    notice.textContent = '';
+    next.disabled = rows.length <= 50;
+  } catch (error) {
+    if (!current()) return;
+    notice.textContent = error.message;
+    $('cost-page').textContent = '';
+  }
+  prev.disabled = page === 0;
+}
 function pageEquipment(c, view) {
-  const category = view === 'capex' ? 'CAPEX' : view === 'opex' ? 'OPEX' : '';
-  const base = equipmentBase(c, category), today = todayRiyadh(), open = base.filter(r => r.status !== 'Closed');
+  if (view !== 'equipment') return [pageFailedCosts()];
+  const base = equipmentBase(c), today = todayRiyadh(), open = base.filter(r => r.status !== 'Closed');
   const od = open.filter(r => overdue(r, today)), carried = open.filter(r => rollover(r, today));
   const out = [];
-  if (view === 'equipment') {
     const { card, explain } = hexCard(open);
-    const all = equipmentBase(c);
     out.push(h('div', { class: 'eq-grid' }, card, h('div', { class: 'page' },
       h('div', { class: 'grid g2' }, kpi('Equipment findings', count(base.length)), kpi('Open resolutions', count(open.length), null, ''), kpi('Overdue actions', count(od.length), 'Target date passed, not closed', 'bad'), kpi('Carried over', count(carried.length), 'Open from an earlier month')),
       explain,
-      h('div', { class: 'hex-foot', style: 'justify-content:flex-start' }, h('a', { class: 'chip', href: '#pmr-capex' }, 'CAPEX · stc ' + count(all.filter(r => classOf(r) === 'CAPEX').length)), h('a', { class: 'chip', href: '#pmr-opex' }, 'OPEX · ACES ' + count(all.filter(r => classOf(r) === 'OPEX').length))))));
-  } else {
-    const party = category === 'CAPEX' ? 'stc' : 'ACES';
-    const counts = resolutionStatuses.map(s => base.filter(r => r.status === s).length);
-    const sc = { Open: COLORS.other, 'In Progress': COLORS.purple, 'Pending ACES': '#f0c56a', 'Pending stc': '#c9a24a', Closed: COLORS.pass };
-    const byRegion = distinct(od.map(r => r.region.toUpperCase())).map(rg => ({ name: label(rg), region: rg, values: [od.filter(r => r.region.toUpperCase() === rg).length] })).sort((a, b) => b.values[0] - a.values[0]);
-    out.push(
-      h('div', { class: 'party' }, h('div', {}, h('span', { class: 'tag' }), h('small', {}, 'Accountable party'), h('strong', {}, party)), h('p', {}, category === 'CAPEX' ? 'Findings explicitly marked CAPEX are assigned to stc for capital expenditure resolution.' : 'Findings explicitly marked OPEX are assigned to ACES for operating expenditure resolution.')),
-      h('div', { class: 'grid g4' }, kpi(category + ' findings', count(base.length)), kpi('Open resolutions', count(open.length)), kpi('Overdue actions', count(od.length), 'Target date passed, not closed', 'bad'), kpi('Closed', pct(base.length ? (base.length - open.length) / base.length : null), count(base.length - open.length) + ' of ' + count(base.length), 'ok')),
-      h('div', { class: 'grid g2' },
-        panel('Resolution status', 'Select a status to filter the tracker.', h('div', { class: 'stack-bar', 'aria-hidden': 'true' }, ...counts.map((n, i) => h('i', { style: `width:${base.length ? n / base.length * 100 : 0}%;background:${sc[resolutionStatuses[i]]}` }))),
-          h('div', { class: 'status-seg' }, ...resolutionStatuses.map((s, i) => h('button', { type: 'button', 'aria-pressed': String(ui.status === s), onclick: () => { ui.status = ui.status === s ? '' : s; render(); } }, h('span', { 'aria-hidden': 'true', style: `width:10px;height:10px;border-radius:3px;background:${sc[s]}` }), s, h('b', {}, count(counts[i])))))),
-        chartCard('Overdue actions by region', 'Open findings past their target date.', { series: [{ name: 'Overdue', color: COLORS.fail }], rows: byRegion, onPick: r => { setScope({ region: r.region }); render(); }, pickHint: 'Select a region to filter the tracker.' })));
-  }
-  out.push(trackerCard(c, view, base, today));
+      h('div', { class: 'hex-foot', style: 'justify-content:flex-start' }, h('a', { class: 'chip', href: '#pmr-capex' }, 'stc CAPEX · Failed ETLs'), h('a', { class: 'chip', href: '#pmr-opex' }, 'ACES OPEX · Failed ETLs')))));
+  out.push(trackerCard(c, view, base, today), pageFailedCosts());
   return out;
 }
 
@@ -760,6 +813,7 @@ function render() {
   $('view').replaceChildren(...nodes);
   if (focusId) { const n = $(focusId); if (n) { n.focus({ preventScroll: true }); if (sel && n.setSelectionRange) try { n.setSelectionRange(...sel); } catch { /* not a text input */ } } }
   if (view === 'register') void loadRegister();
+  if (equipmentViews.includes(view)) void loadFailedCosts();
 }
 
 /* ---------- shell behaviour ---------- */
@@ -818,7 +872,7 @@ $('reset-filters').addEventListener('click', () => {
   setScope({ region: '', district: '' });
   Object.assign(ui, { dim: '', status: '', overdue: false, findStatus: '', regSite: '', regResult: '' });
   for (const k of Object.keys(tstate)) { tstate[k].q = ''; tstate[k].sort = tstate[k].def ?? null; tstate[k].page = 0; }
-  registerKey = '';
+  registerKey = ''; costSite = ''; costKey = ''; costPage = 0;
   render();
   announce('Filters reset');
 });
@@ -895,6 +949,7 @@ void openSharedPmr();
 $('logout').addEventListener('click', async () => {
   const token = session?.access_token;
   session = null; data = null; activeEdit = null; tstate = {}; regCache = new Map(); registerSeq++; registerKey = ''; registerPage = 0;
+  costSequence++; costSite = ''; costKey = ''; costPage = 0;
   Object.assign(ui, { dim: '', status: '', overdue: false, findStatus: '', regSite: '', regResult: '' });
   if ($('editor').open) $('editor').close();
   closeAccount(false);
