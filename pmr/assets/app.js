@@ -806,21 +806,22 @@ function equipmentSheet(rows) {
   };
 }
 
-function exportPdf(graphsOnly = false) {
-  if (!data || !session || $('app').hidden) return;
-  const c=ctx(), view=currentView(), title=VIEWS[view].title;
-  const scope=[periodText(VIEWS[view],c),c.region || 'All assigned regions'];
-  if (!VIEWS[view].noDistrict && c.district) scope.push(label(c.district));
-  const report=h('div',{class:'pmr-print-heading'},h('h1',{},title),h('p',{},scope.join(' · ')+' · '+todayRiyadh()));
-  const viewNode=$('view');
-  viewNode.prepend(report);
-  if (graphsOnly) viewNode.classList.add('pmr-print-graphs');
-  const cleanup=()=>{
-    report.remove();
-    viewNode.classList.remove('pmr-print-graphs');
-  };
-  window.addEventListener('afterprint',cleanup,{once:true});
-  try { window.print(); } catch { cleanup(); toast('PDF export could not be opened.'); }
+let pdfExportActive=false;
+async function exportPdf(graphsOnly=false) {
+  if(!data||!session||$('app').hidden||pdfExportActive)return;
+  const auth=session, view=currentView();
+  pdfExportActive=true;
+  try{
+    const {openPmrPdf}=await import('./pmr-pdf-report.mjs?v=20261210');
+    if(session!==auth||currentView()!==view)return;
+    const c=ctx(),filters=[c.region?'Region: '+label(c.region):'All assigned regions'];
+    if(!VIEWS[view].noDistrict&&c.district)filters.push('District: '+label(c.district));
+    const reportView=graphsOnly?$('view').querySelector('.eq-grid'):$('view');
+    if(!reportView)throw new Error('There are no loaded charts to export.');
+    const result=await openPmrPdf({view:reportView,title:VIEWS[view].title,period:periodText(VIEWS[view],c),filters});
+    if(result&&session===auth)toast('PDF downloaded.');
+  }catch(error){if(session===auth)toast('PDF export failed: '+error.message);}
+  finally{pdfExportActive=false;}
 }
 async function exportEquipment(button) {
   if(!data || !session || currentView() !== 'equipment')return;
