@@ -87,7 +87,6 @@ const VIEWS = {
   opex: { group: 'Resolution', title: 'ACES OPEX', icon: 'wrench', month: true, lede: 'Failed ETLs linked to Asset Management OPEX requests, accountable to ACES.' },
   compliance: { group: 'Audit', title: 'Compliance', icon: 'shield', lede: 'November audit scores and work-order closure by district.' },
   findings: { group: 'Audit', title: 'Audit Findings', icon: 'flag', lede: 'Corrective actions, evidence and validation status.' },
-  workflow: { group: 'Audit', title: 'Approval Workflow', icon: 'steps', noScope: true, lede: 'The required PMR quality checks and approval roles.' }
 };
 const equipmentViews = ['equipment', 'capex', 'opex'];
 const currentView = () => {
@@ -258,6 +257,7 @@ function dataTable(id, o) {
         return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'en', { numeric: true })) * st.sort.dir;
       });
     } else if (o.compare) rows = [...rows].sort(o.compare);
+    exportTables.set(id, { columns: o.columns, rows });
     const pages = Math.max(1, Math.ceil(rows.length / pageSize));
     st.page = Math.min(st.page, pages - 1);
     const start = st.page * pageSize, view = rows.slice(start, start + pageSize);
@@ -329,6 +329,7 @@ function periodText(cfg, c) {
 function syncShell(c) {
   const view = currentView(), cfg = VIEWS[view];
   $('page-title').textContent = cfg.title;
+  if ($('pmr-export-view')) $('pmr-export-view').textContent = ['register','capex','opex'].includes(view) ? 'Export current page' : 'Export current view';
   $('crumb-group').textContent = cfg.group;
   document.title = cfg.title + ' | stc COW PMR';
   $('lede').textContent = cfg.lede;
@@ -422,13 +423,12 @@ function pageOverview(c) {
     h('div', { class: 'grid g-hero' },
       h('div', { class: 'card kpi xl accent' }, h('span', { class: 'k' }, 'ETL pass rate'), h('span', { class: 'v' }, pct(rt)),
         h('div', { class: 'meter', 'aria-hidden': 'true' }, h('i', { style: `width:${(rt ?? 0) * 100}%` })),
-        h('span', { class: 's' }, delta(dRate), dRate != null ? ` · ${monthLabel(c.pc)} vs ${monthLabel(c.pp)}` : ''),
-        h('span', { class: 's' }, 'PASS ÷ (PASS + FAIL) · ' + (c.month ? monthLabel(c.month) : 'all months'))),
+        h('span', { class: 's' }, delta(dRate), dRate != null ? ` · ${monthLabel(c.pc)} vs ${monthLabel(c.pp)}` : '')),
       h('div', { class: 'card kpi' }, h('span', { class: 'k' }, 'ETL failures'), h('span', { class: 'v', style: 'color:var(--bad)' }, count(fail)),
         h('span', { class: 's' }, count(pass) + ' PASS'), h('span', { class: 's' }, count(total(c.cur, 'off_air')) + ' OFF-AIR · ' + count(total(c.cur, 'blank')) + ' blank · ' + count(total(c.cur, 'other')) + ' other')),
       h('div', { class: 'card kpi' }, h('span', { class: 'k' }, 'Reporting period'), h('span', { class: 'v' }, c.month ? monthLabel(c.month) : 'All months'),
         h('span', { class: 's' }, c.pp ? 'Compared with ' + monthLabel(c.pp) : 'No earlier month to compare'), h('span', { class: 's' }, count(c.cur.length) + ' districts in scope'))),
-    h('section', {}, h('div', { class: 'card-h' }, h('div', {}, h('h2', {}, 'Closure — three separate measures'), h('p', {}, 'Each measure has its own source and is not interchangeable with the others.'))),
+    h('section', {}, h('div', { class: 'card-h' }, h('div', {}, h('h2', {}, 'Closure — three separate measures'))),
       h('div', { class: 'grid g3' }, closureCard(c),
         measureCard('Audit work-order closure · November', planned ? total(c.compliance, 'closed_wo') / planned : null, count(total(c.compliance, 'closed_wo')) + ' of ' + count(planned) + ' planned work orders closed', 'Audit work orders from the November compliance review.'),
         measureCard('Equipment resolution', eq.length ? eqClosed / eq.length : null, count(eqClosed) + ' of ' + count(eq.length) + ' findings closed · ' + count(eq.filter(r => overdue(r, today)).length) + ' overdue', 'Equipment findings by issue month and region.'))),
@@ -552,12 +552,14 @@ async function loadRegister(reset = false) {
       { key: 'service_request', label: 'Test / service request', cls: 'wide', render: r => h('span', { class: 'clamp', title: r.service_request ?? '' }, r.service_request ?? '—') },
       { key: 'task_status', label: 'Task status' }, { key: 'scheduled_at', label: 'Scheduled' }, { key: 'completed_at', label: 'Completed' }
     ];
+    exportTables.set('register', { columns: cols, rows });
     box.replaceChildren(rows.length ? h('div', { class: 'scroll tall', tabindex: '0', role: 'region', 'aria-label': 'ETL register results' }, buildTable(cols, rows, { stack: true })) : emptyState('No ETL tests match these filters', 'Try another result, site ID or month.', h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { ui.regSite = ''; ui.regResult = ''; render(); } }, 'Clear register filters')));
     $('register-page').textContent = rows.length ? 'Rows ' + count(page * registerPageSize + 1) + '–' + count(page * registerPageSize + rows.length) + ' · Page ' + (page + 1) : '0 results';
     notice.textContent = ''; notice.className = 'notice';
     prev.disabled = page === 0; next.disabled = all.length <= registerPageSize;
   };
   if (regCache.has(ck)) { paint(regCache.get(ck)); return; }
+  exportTables.delete('register');
   notice.className = 'notice'; notice.textContent = 'Loading ETL tests…';
   box.replaceChildren(); prev.disabled = next.disabled = true;
   try {
@@ -624,7 +626,7 @@ function trackerCard(c, view, base, today) {
   ];
   const byOverdue = (a, b) => (overdue(b, today) ? 1 : 0) - (overdue(a, today) ? 1 : 0) || (b.issue_date ?? '').localeCompare(a.issue_date ?? '') || b.id - a.id;
   const byIssue = (a, b) => (b.issue_date ?? '').localeCompare(a.issue_date ?? '') || b.id - a.id;
-  return panel(VIEWS[view].title + ' tracker', 'Update the resolution status, target date and action plan. A finding needs an action plan before it can be closed.',
+  return panel(VIEWS[view].title + ' tracker', null,
     h('p', { class: 'notice', id: 'tracker-notice', role: 'status' }),
     dataTable('tracker-' + view, { columns: cols, rows, pageSize: trackerPageSize, stack: true, controls, sig: JSON.stringify([c.month, c.region, ui.dim, ui.status, ui.overdue]),
       search: r => [r.id, r.site_id, r.region, r.description, r.action_plan].join(' ').toLowerCase(), searchPlaceholder: 'Search site ID or issue', searchLabel: 'Search findings',
@@ -634,7 +636,7 @@ function trackerCard(c, view, base, today) {
 let costPage = 0, costKey = '', costSequence = 0, costSite = '';
 function pageFailedCosts() {
   return panel('Asset Management work orders for failed ETLs',
-    'Matches use site and equipment category. A linked request is a candidate for follow-up. Work-order status comes from Asset Management.',
+    null,
     h('div', { class: 'toolbar' },
       h('label', { class: 'search' }, icon('search'), h('input', {
         id: 'cost-site', type: 'search', value: costSite, placeholder: 'Search site ID', 'aria-label': 'Search failed ETLs by site',
@@ -666,6 +668,7 @@ async function loadFailedCosts() {
   const page = costPage, sequence = ++costSequence, auth = session;
   const notice = $('cost-notice'), prev = $('cost-prev'), next = $('cost-next');
   const current = () => sequence === costSequence && session === auth && $('cost-rows') === box;
+  exportTables.delete('costs');
   notice.textContent = 'Loading failed ETLs…';
   box.replaceChildren();
   prev.disabled = next.disabled = true;
@@ -684,6 +687,7 @@ async function loadFailedCosts() {
         ...r.work_orders.map(w => h('div', {}, badge(w.expense_type, 'info', true), ' #' + w.id + ' · ' +
           (w.expense_type === 'CAPEX' ? 'stc' : 'ACES') + ' · ' + (w.workflow_status || label(w.status_group))))) }
     ];
+    exportTables.set('costs', { columns: cols, rows: display });
     box.replaceChildren(display.length ? h('div', { class: 'scroll tall', tabindex: '0', role: 'region', 'aria-label': 'Failed ETL and work order results' }, buildTable(cols, display, { stack: true }))
       : emptyState('No matching failed ETLs', 'Try another site, period or region.'));
     $('cost-page').textContent = display.length ? 'Rows ' + count(page * 50 + 1) + '–' + count(page * 50 + display.length) : '0 results';
@@ -794,21 +798,102 @@ function pageFindings(c) {
         search: r => [r.finding, r.corrective_action, r.owner_role, r.district_update, r.approval_reference].join(' ').toLowerCase(), searchPlaceholder: 'Search findings or actions', searchLabel: 'Search findings' }))
   ];
 }
-function pageWorkflow() {
-  const steps = data.workflow;
-  return [panel('Approval chain', 'Each step lists who checks the work and what record is retained.',
-    steps.length ? h('ol', { class: 'stepper' }, ...steps.map(s => h('li', {}, h('span', { class: 'step-n', 'aria-hidden': 'true' }, s.step),
-      h('div', { class: 'step-b' }, h('h3', {}, 'Step ' + s.step + ' · ' + (s.role ?? '—')), h('dl', {}, h('dt', {}, 'Required check'), h('dd', {}, s.required_check ?? '—'), h('dt', {}, 'Record retained'), h('dd', {}, s.record_retained ?? '—')))))) : emptyState('No workflow steps available', 'The approval workflow has not been published to your account.'))];
+const exportTables = new Map();
+const rateKeys = new Set(['pass_rate','prevRate','curRate','change','phase_1_audit','phase_2_audit','wo_closure','verified_complete','pending_validation']);
+const actionKeys = new Set(['go','fail_links']);
+function tableSheet(name, source) {
+  const columns = source.columns.filter(c => !actionKeys.has(c.key) && c.label !== 'Update');
+  const hasRegion = columns.some(c => c.key === 'region');
+  return {
+    name, headers: columns.map(c => c.label),
+    percentages: columns.flatMap((c,i) => rateKeys.has(c.key) ? [i] : []),
+    widths: columns.map(c => c.cls === 'wide' ? 48 : Math.max(16,c.label.length + 2)),
+    rows: source.rows.map(row => columns.map(c => {
+      const raw = row[c.key];
+      if (c.key === 'work_orders') return raw.map(w => [w.expense_type, '#' + w.id, w.workflow_status || w.status_group].join(' ')).join(' | ');
+      if (c.key === 'district' || c.key === 'site_id') return raw && row.region && !hasRegion ? label(raw) + ' / ' + label(row.region) : label(raw);
+      if (c.num) return raw == null || raw === '' ? null : Number.isFinite(Number(raw)) ? Number(raw) : raw;
+      const value = c.render ? c.render(row) : raw;
+      return value instanceof Node ? value.textContent : value;
+    }))
+  };
 }
+const exportColumns = fields => fields.map(([key,label,num]) => ({key,label,num,cls: ['description','action_plan','finding','corrective_action','evidence'].includes(key) ? 'wide' : ''}));
+const resultColumns = exportColumns([['pass','PASS',true],['fail','FAIL',true],['off_air','OFF-AIR',true],['blank','Blank',true],['other','Other',true],['pass_rate','Pass rate',true]]);
+const siteColumns = exportColumns([['site','Site'],['region','Region'],['district','District']]);
+function equipmentSheet(rows) {
+  return {
+    name: 'Equipment Resolution',
+    headers: ['Finding ID','Site ID','Region','Issue date','Equipment','Classification','Accountable','Owner','Status','Target date','Overdue','Finding','Action plan','Updated at'],
+    widths: [14,14,16,16,24,18,18,22,18,16,14,55,55,25],
+    rows: rows.map(r => [r.id,r.site_id,r.region,r.issue_date,dimensionsOf(r).join(', '),classOf(r),accountable(r),r.owner,r.status,r.mitigation_date,
+      overdue(r,todayRiyadh()) ? 'Overdue' : '',r.description,r.action_plan,r.updated_at])
+  };
+}
+function overviewSheets(c) {
+  const monthly = c.keys.map(month => {
+    const rows = c.scoped.filter(r => monthKey(r.month) === month);
+    return {month:monthLabel(month),pass_rate:rate(rows),...Object.fromEntries(['pass','fail','off_air','blank','other'].map(k=>[k,total(rows,k)]))};
+  });
+  return [
+    tableSheet('Monthly ETL', { columns:[...exportColumns([['month','Month']]),...resultColumns], rows:monthly }),
+    tableSheet('Regional ETL', { columns:[...exportColumns([['region','Region']]),...resultColumns], rows:aggregate(c.cur,['region']) }),
+    tableSheet('District ETL', { columns:[...exportColumns([['district','District']]),...resultColumns], rows:c.cur })
+  ];
+}
+async function exportPmr(all, button) {
+  if(!data||!session)return;
+  const view=currentView(), c=ctx(), auth=session;
+  button.disabled=true;
+  try {
+    const {saveWorkbook}=await import('./excel-export.mjs?v=20261210');
+    if(session!==auth || currentView()!==view)return;
+    const sheets=[], add=(id,name)=>{const source=exportTables.get(id);if(source)sheets.push(tableSheet(name,source));};
+    if(all || view==='overview')sheets.push(...overviewSheets(c));
+    if(all){
+      const selectedSites=aggregate(data.sites.filter(r=>c.inMonth(r)&&c.inScope(r)),['region','district','site']);
+      sheets.push(tableSheet('Site ETL',{columns:[...siteColumns,...resultColumns],rows:selectedSites}));
+      sheets.push(equipmentSheet(equipmentBase(c)));
+      sheets.push(tableSheet('District Compliance',{columns:exportColumns([['region','Region'],['district','District'],['phase_1_audit','Phase 1',true],['phase_2_audit','Phase 2',true],['change_pp','Change (pp)',true],['planned_wo','Planned WOs',true],['closed_wo','Closed WOs',true],['wo_closure','WO closure',true],['verified_etls','Verified ETLs',true],['verified_complete','Verified findings',true],['pending_validation','Pending validation',true]]),rows:c.compliance}));
+      sheets.push(tableSheet('Audit Findings',{columns:exportColumns([['region','Region'],['district','District'],['phase','Phase'],['counted_status','Validation'],['finding','Finding'],['corrective_action','Corrective action'],['owner_role','Owner'],['target_date','Target date'],['expected_evidence','Expected evidence'],['district_update','District update'],['status','Status'],['evidence','Evidence'],['approval_reference','Approval reference']]),rows:c.findings}));
+      add('register','ETL Register Page');add('costs','Linked Work Orders Page');
+    } else {
+      if(view==='etl'){add('etl-region','Regional ETL');add('etl-district','District ETL');}
+      if(view==='sites')add('sites','Site ETL');
+      if(view==='register')add('register','ETL Register Page');
+      if(view==='equipment'){
+        const tracker=exportTables.get('tracker-equipment');
+        if(tracker)sheets.push(equipmentSheet(tracker.rows));
+      }
+      if(equipmentViews.includes(view))add('costs',view==='capex'?'Pending CAPEX Page':view==='opex'?'OPEX Page':'Linked Work Orders Page');
+      if(view==='compliance')add('compliance','District Compliance');
+      if(view==='findings')add('findings','Audit Findings');
+    }
+    if(!sheets.length){toast('Wait for the report to load before exporting.');return;}
+    sheets.unshift({name:'Export Scope',headers:['Field','Value'],widths:[25,65],rows:[
+      ['Reporting month',c.month?monthLabel(c.month):'All months'],['Region',c.region||'All assigned regions'],
+      ['District',c.district?label(c.district):'All districts'],['Export date (Riyadh)',todayRiyadh()],
+      ['Equipment scope','Equipment Resolution uses month and region. The tracker has no district field.'],
+      ['Register and work orders','Any included register or work-order sheet contains the currently loaded page.']
+    ]});
+    saveWorkbook((all?'PMR_Performance':VIEWS[view].title.replace(/[^A-Za-z0-9]+/g,'_'))+'_'+todayRiyadh(),sheets);
+    $('pmr-export').open=false;
+    toast('Excel export downloaded.');
+  } catch(error) { toast('Excel export failed: '+error.message); }
+  finally { button.disabled=false; }
+}
+$('pmr-export-view')?.addEventListener('click',event=>void exportPmr(false,event.currentTarget));
+$('pmr-export-all')?.addEventListener('click',event=>void exportPmr(true,event.currentTarget));
 
 /* ---------- render ---------- */
 function render() {
   if (!data) return;
   const c = ctx(), view = currentView();
+  exportTables.clear();
   syncShell(c);
   const active = document.activeElement, focusId = active && $('view').contains(active) ? active.id : '';
   const sel = focusId && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
-  const pages = { overview: pageOverview, etl: pageETL, sites: pageSites, register: pageRegister, compliance: pageCompliance, findings: pageFindings, workflow: pageWorkflow };
+  const pages = { overview: pageOverview, etl: pageETL, sites: pageSites, register: pageRegister, compliance: pageCompliance, findings: pageFindings };
   const nodes = equipmentViews.includes(view) ? pageEquipment(c, view) : pages[view](c);
   $('view').replaceChildren(...nodes);
   if (focusId) { const n = $(focusId); if (n) { n.focus({ preventScroll: true }); if (sel && n.setSelectionRange) try { n.setSelectionRange(...sel); } catch { /* not a text input */ } } }
@@ -913,7 +998,7 @@ async function openSharedPmr(){
     await sharedDatabase.getUser();
     session=sharedDatabase.session;
     $('auth-progress-text').textContent = 'Loading your regions and reports…';
-    const tables = { districts: 'district_performance?order=month,region,district', compliance: 'compliance?order=region,district', findings: 'tracker?order=region,district,phase,finding', workflow: 'approval_workflow?order=step' };
+    const tables = { districts: 'district_performance?order=month,region,district', compliance: 'compliance?order=region,district', findings: 'tracker?order=region,district,phase,finding' };
     const token = session.access_token;
     const [reports, sites, equipment, members] = await Promise.all([
       Promise.all(Object.entries(tables).map(async ([name, table]) => [name, await request('/rest/v1/pmr_etl_' + table, token)])),
@@ -948,6 +1033,7 @@ async function openSharedPmr(){
 void openSharedPmr();
 $('logout').addEventListener('click', async () => {
   const token = session?.access_token;
+  exportTables.clear();
   session = null; data = null; activeEdit = null; tstate = {}; regCache = new Map(); registerSeq++; registerKey = ''; registerPage = 0;
   costSequence++; costSite = ''; costKey = ''; costPage = 0;
   Object.assign(ui, { dim: '', status: '', overdue: false, findStatus: '', regSite: '', regResult: '' });
