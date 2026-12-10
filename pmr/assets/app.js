@@ -201,7 +201,7 @@ function chartCard(title, sub, o) {
 }
 
 /* ---------- tables ---------- */
-function buildTable(columns, rows, { stack = false, sort = null, onSort = null } = {}) {
+function buildTable(columns, rows, { stack = false, sort = null, onSort = null, exportRows = rows, equipment = false } = {}) {
   const head = h('tr');
   for (const col of columns) {
     const th = h('th', { scope: 'col', class: [col.num ? 'num' : '', col.cls === 'act' ? 'act' : ''].join(' ').trim() });
@@ -223,7 +223,9 @@ function buildTable(columns, rows, { stack = false, sort = null, onSort = null }
     }
     body.append(tr);
   }
-  return h('table', { class: 'tbl' + (stack ? ' stack' : '') }, h('thead', {}, head), body);
+  const table=h('table', { class: 'tbl' + (stack ? ' stack' : '') }, h('thead', {}, head), body);
+  excelTables.set(table,{columns,rows:exportRows,equipment});
+  return table;
 }
 function dataTable(id, o) {
   const st = tstate[id] ??= { q: '', sort: o.defaultSort ?? null, def: o.defaultSort ?? null, page: 0, sig: null };
@@ -257,7 +259,6 @@ function dataTable(id, o) {
         return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'en', { numeric: true })) * st.sort.dir;
       });
     } else if (o.compare) rows = [...rows].sort(o.compare);
-    if(id==='tracker-equipment')equipmentExportRows=rows;
     const pages = Math.max(1, Math.ceil(rows.length / pageSize));
     st.page = Math.min(st.page, pages - 1);
     const start = st.page * pageSize, view = rows.slice(start, start + pageSize);
@@ -273,7 +274,7 @@ function dataTable(id, o) {
     scroll.setAttribute('role', 'region');
     scroll.setAttribute('aria-label', (o.searchLabel ?? 'Data').replace(/^Search /, '') + ' table');
     scroll.replaceChildren(buildTable(o.columns, view, {
-      stack: o.stack, sort: st.sort,
+      stack: o.stack, sort: st.sort, exportRows: rows, equipment: id==='tracker-equipment',
       onSort: col => { st.sort = st.sort?.key === col.key ? { key: col.key, dir: -st.sort.dir } : { key: col.key, dir: col.num ? -1 : 1 }; paint(); }
     }));
     pager.hidden = rows.length <= pageSize;
@@ -329,7 +330,6 @@ function periodText(cfg, c) {
 function syncShell(c) {
   const view = currentView(), cfg = VIEWS[view];
   $('page-title').textContent = cfg.title;
-  if ($('pmr-export-action')) $('pmr-export-action').textContent = view === 'equipment' ? 'Export Excel' : 'Export PDF';
   $('crumb-group').textContent = cfg.group;
   document.title = cfg.title + ' | stc COW PMR';
   $('lede').textContent = cfg.lede;
@@ -702,7 +702,6 @@ function pageEquipment(c, view) {
   const od = open.filter(r => overdue(r, today)), carried = open.filter(r => rollover(r, today));
   const out = [];
     const { card, explain } = hexCard(open);
-    card.prepend(h('button',{type:'button',class:'btn ghost sm pmr-graph-export',onclick:()=>exportPdf(true)},'Export graphs as PDF'));
     out.push(h('div', { class: 'eq-grid' }, card, h('div', { class: 'page' },
       h('div', { class: 'grid g2' }, kpi('Equipment findings', count(base.length)), kpi('Open resolutions', count(open.length), null, ''), kpi('Overdue actions', count(od.length), 'Target date passed, not closed', 'bad'), kpi('Carried over', count(carried.length), 'Open from an earlier month')),
       explain,
@@ -795,7 +794,8 @@ function pageFindings(c) {
         search: r => [r.finding, r.corrective_action, r.owner_role, r.district_update, r.approval_reference].join(' ').toLowerCase(), searchPlaceholder: 'Search findings or actions', searchLabel: 'Search findings' }))
   ];
 }
-let equipmentExportRows = [];
+const excelTables=new WeakMap();
+const percentFields=new Set(['pass_rate','prevRate','curRate','change','phase_1_audit','phase_2_audit','wo_closure','verified_complete','pending_validation']);
 function equipmentSheet(rows) {
   return {
     name: 'Equipment Resolution',
@@ -807,7 +807,7 @@ function equipmentSheet(rows) {
 }
 
 let pdfExportActive=false;
-async function exportPdf(graphsOnly=false) {
+async function exportPdf() {
   if(!data||!session||$('app').hidden||pdfExportActive)return;
   const auth=session, view=currentView();
   pdfExportActive=true;
@@ -816,42 +816,74 @@ async function exportPdf(graphsOnly=false) {
     if(session!==auth||currentView()!==view)return;
     const c=ctx(),filters=[c.region?'Region: '+label(c.region):'All assigned regions'];
     if(!VIEWS[view].noDistrict&&c.district)filters.push('District: '+label(c.district));
-    const reportView=graphsOnly?$('view').querySelector('.eq-grid'):$('view');
+    const reportView=$('view');
     if(!reportView)throw new Error('There are no loaded charts to export.');
     const result=await openPmrPdf({view:reportView,title:VIEWS[view].title,period:periodText(VIEWS[view],c),filters});
     if(result&&session===auth)toast('PDF downloaded.');
   }catch(error){if(session===auth)toast('PDF export failed: '+error.message);}
   finally{pdfExportActive=false;}
 }
-async function exportEquipment(button) {
-  if(!data || !session || currentView() !== 'equipment')return;
-  const auth=session, c=ctx();
-  const rows=equipmentExportRows.filter(row => row.status?.trim().toLowerCase() !== 'closed' &&
-    row.description?.trim() && dimensionsOf(row).some(name => name.trim() && name.toUpperCase() !== 'NA'));
-  if(!rows.length){toast('No equipment with open issues matches the current filters.');return;}
+function currentExcelTables() {
+  return [...$('view').querySelectorAll('table')].filter(table=>!table.closest('[hidden]')).flatMap(table=>{
+    const source=excelTables.get(table);
+    if(!source?.rows.length)return [];
+    const rows=source.equipment?source.rows.filter(row=>row.status?.trim().toLowerCase()!=='closed' &&
+      row.description?.trim() && dimensionsOf(row).some(name=>name.trim()&&name.trim().toUpperCase()!=='NA')):source.rows;
+    if(!rows.length)return [];
+    return [{...source,rows,name:table.closest('.card')?.querySelector('h2')?.textContent?.trim()||VIEWS[currentView()].title}];
+  });
+}
+function updateExportMode() {
+  const button=$('pmr-export-action');
+  if(button)button.textContent=currentExcelTables().length?'Export Excel':'Export PDF';
+}
+function makeExcelSheet(source,i) {
+  if(source.equipment)return equipmentSheet(source.rows);
+  const columns=source.columns.filter(c=>c.cls!=='act'&&!['go','fail_links'].includes(c.key));
+  const name=source.name.replace(/[\\/:*?\[\]]/g,' ').trim().slice(0,26)||'Results';
+  return {name:(i+1)+' '+name,headers:columns.map(c=>c.label),
+    widths:columns.map(c=>c.cls==='wide'?48:Math.max(15,c.label.length+2)),
+    percentages:columns.flatMap((c,j)=>percentFields.has(c.key)?[j]:[]),
+    rows:source.rows.map(row=>columns.map(c=>{
+      const raw=row[c.key];
+      if(c.key==='work_orders')return (raw??[]).map(w=>[w.expense_type,'#'+w.id,w.workflow_status||w.status_group].join(' ')).join(' | ');
+      if(c.num)return raw==null||raw===''?null:Number.isFinite(Number(raw))?Number(raw):raw;
+      if(c.key==='district'&&row.region&&!columns.some(col=>col.key==='region'))return label(raw)+' / '+label(row.region);
+      const value=c.render?c.render(row):raw;
+      return value instanceof Node?value.textContent:value;
+    }))
+  };
+}
+async function exportExcel(button,tables) {
+  if(!data||!session)return;
+  const auth=session, view=currentView(), c=ctx();
   button.disabled=true;
   try {
     const {saveWorkbook}=await import('./excel-export.mjs?v=20261210');
-    if(session!==auth || currentView()!=='equipment')return;
+    if(session!==auth||currentView()!==view)return;
     const scope={name:'Export Scope',headers:['Field','Value'],widths:[25,65],rows:[
-      ['Reporting month',c.month?monthLabel(c.month):'All months'],['Region',c.region||'All assigned regions'],
-      ['Export date (Riyadh)',todayRiyadh()],['Export scope','Equipment findings with unresolved issues matching the tracker filters']
+      ['Reporting period',periodText(VIEWS[view],c)],['Region',c.region||'All assigned regions'],
+      ['District',VIEWS[view].noDistrict?'Not applicable':c.district?label(c.district):'All districts'],
+      ['Export date (Riyadh)',todayRiyadh()],['Equipment findings','Unresolved issues matching active filters'],
+      ['Server-paged tables','ETL Register and linked work orders export the loaded page']
     ]};
-    saveWorkbook('PMR_Equipment_Issues_'+todayRiyadh(),[scope,equipmentSheet(rows)]);
+    saveWorkbook('PMR_'+VIEWS[view].title.replace(/[^A-Za-z0-9]+/g,'_')+'_'+todayRiyadh(),[scope,...tables.map(makeExcelSheet)]);
     toast('Excel export downloaded.');
   }catch(error){toast('Excel export failed: '+error.message);}
   finally{button.disabled=false;}
 }
 $('pmr-export-action')?.addEventListener('click',event=>{
-  if(currentView()==='equipment')void exportEquipment(event.currentTarget);
-  else exportPdf();
+  const tables=currentExcelTables();
+  if(tables.length)void exportExcel(event.currentTarget,tables);
+  else void exportPdf();
 });
+// Rows can change after pagination, server requests, and text filters.
+if($('pmr-export-action'))new MutationObserver(updateExportMode).observe($('view'),{childList:true,subtree:true});
 
 /* ---------- render ---------- */
 function render() {
   if (!data) return;
   const c = ctx(), view = currentView();
-  equipmentExportRows=[];
   syncShell(c);
   const active = document.activeElement, focusId = active && $('view').contains(active) ? active.id : '';
   const sel = focusId && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
@@ -995,7 +1027,6 @@ async function openSharedPmr(){
 void openSharedPmr();
 $('logout').addEventListener('click', async () => {
   const token = session?.access_token;
-  equipmentExportRows=[];
   session = null; data = null; activeEdit = null; tstate = {}; regCache = new Map(); registerSeq++; registerKey = ''; registerPage = 0;
   costSequence++; costSite = ''; costKey = ''; costPage = 0;
   Object.assign(ui, { dim: '', status: '', overdue: false, findStatus: '', regSite: '', regResult: '' });
