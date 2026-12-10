@@ -124,9 +124,11 @@ const equipmentAxes = ['Gen', 'DC', 'HVAC', 'AC', 'FACP', 'SACP'];
 const axisName = { Gen: 'Generator', DC: 'DC', HVAC: 'HVAC', AC: 'AC', FACP: 'FACP', SACP: 'SACP' };
 const resolutionStatuses = ['Open', 'In Progress', 'Pending ACES', 'Pending stc', 'Closed'];
 const classOf = r => /\bCAPEX\b/i.test(r.description ?? '') ? 'CAPEX' : /\bOPEX\b/i.test(r.description ?? '') ? 'OPEX' : 'Normal operation';
-const accountable = r => ({ CAPEX: 'stc', OPEX: 'ACES' }[classOf(r)] ?? (r.owner || '—'));
+const isCapex = r => classOf(r) === 'CAPEX';
+const accountable = r => isCapex(r) ? 'stc' : 'ACES';
+const targetDate = r => isCapex(r) ? 'N/A' : r.mitigation_date;
 const dimensionsOf = r => Array.isArray(r.dimensions) ? r.dimensions : [];
-const overdue = (r, today) => r.status !== 'Closed' && r.mitigation_date && r.mitigation_date < today;
+const overdue = (r, today) => !isCapex(r) && r.status !== 'Closed' && r.mitigation_date && r.mitigation_date < today;
 const rollover = (r, today) => r.status !== 'Closed' && r.issue_date && r.issue_date.slice(0, 7) < today.slice(0, 7);
 
 function aggregate(rows, keys) {
@@ -615,7 +617,7 @@ function trackerCard(c, view, base, today) {
     { key: 'accountable', label: 'Accountable', sortValue: accountable, render: r => h('span', { class: 'two' }, h('b', {}, accountable(r)),
       category ? null : classOf(r) === 'Normal operation' ? h('small', {}, 'Normal operation') : h('span', {}, badge(classOf(r), 'info', true))) },
     { key: 'status', label: 'Resolution', render: r => statusBadge(r.status) },
-    { key: 'mitigation_date', label: 'Target date', render: r => h('span', { style: 'display:grid;gap:4px;justify-items:start' }, fmtDate(r.mitigation_date), overdue(r, today) ? badge('Overdue', 'bad') : null) },
+    { key: 'mitigation_date', label: 'Target date', sortValue: r => isCapex(r) ? null : r.mitigation_date, render: r => h('span', { style: 'display:grid;gap:4px;justify-items:start' }, isCapex(r) ? 'N/A' : fmtDate(targetDate(r)), overdue(r, today) ? badge('Overdue', 'bad') : null) },
     { key: 'action_plan', label: 'Action plan', cls: 'wide', sortable: false, render: r => h('span', { class: 'clamp', title: r.action_plan ?? '' }, r.action_plan || '—') },
     { key: 'fail_links', label: 'ETL links', sortable: false, render: r => h('button', { type: 'button', class: 'btn ghost sm',
       onclick: () => { costSite = r.site_id; costPage = 0; $('cost-site').value = costSite; void loadFailedCosts(); $('cost-site').focus(); }
@@ -716,7 +718,10 @@ function openEditor(row) {
   $('edit-finding').textContent = row.site_id + ' · ' + label(row.region) + ' · ' + (row.description ?? '');
   $('edit-meta').replaceChildren(badge(classOf(row), 'info', true), badge('Accountable: ' + accountable(row), '', true), statusBadge(row.status));
   $('edit-status').value = row.status;
-  $('edit-date').value = row.mitigation_date ?? '';
+  if ($('edit-date-field')) $('edit-date-field').hidden = isCapex(row);
+  if ($('edit-date-na')) $('edit-date-na').hidden = !isCapex(row);
+  $('edit-date').disabled = isCapex(row);
+  $('edit-date').value = isCapex(row) ? '' : row.mitigation_date ?? '';
   $('edit-plan').value = row.action_plan ?? '';
   $('plan-req').hidden = row.status !== 'Closed';
   showEditError('');
@@ -733,7 +738,7 @@ async function saveEquipment(event) {
   saving = true; $('edit-save').disabled = $('edit-cancel').disabled = true; $('edit-save').textContent = 'Saving…';
   showEditError('');
   try {
-    const rows = await request('/rest/v1/pmr_findings?' + filter, token, { status, action_plan, mitigation_date: $('edit-date').value || null }, 'PATCH');
+    const rows = await request('/rest/v1/pmr_findings?' + filter, token, { status, action_plan, ...(!isCapex(finding) && { mitigation_date: $('edit-date').value || null }) }, 'PATCH');
     if (session !== auth) return;
     if (!rows.length) throw new Error('This finding changed or is no longer accessible. Sign in again to reload it.');
     data.equipment = data.equipment.map(r => r.id === finding.id ? rows[0] : r);
@@ -799,9 +804,9 @@ const percentFields=new Set(['pass_rate','prevRate','curRate','change','phase_1_
 function equipmentSheet(rows) {
   return {
     name: 'Equipment Resolution',
-    headers: ['Finding ID','Site ID','Region','Issue date','Equipment','Classification','Accountable','Owner','Status','Target date','Overdue','Finding','Action plan','Updated at'],
-    widths: [14,14,16,16,24,18,18,22,18,16,14,55,55,25],
-    rows: rows.map(r => [r.id,r.site_id,r.region,r.issue_date,dimensionsOf(r).join(', '),classOf(r),accountable(r),r.owner,r.status,r.mitigation_date,
+    headers: ['Finding ID','Site ID','Region','Issue date','Equipment','Classification','Accountable','Status','Target date','Overdue','Finding','Action plan','Updated at'],
+    widths: [14,14,16,16,24,18,18,18,16,14,55,55,25],
+    rows: rows.map(r => [r.id,r.site_id,r.region,r.issue_date,dimensionsOf(r).join(', '),classOf(r),accountable(r),r.status,targetDate(r),
       overdue(r,todayRiyadh()) ? 'Overdue' : '',r.description,r.action_plan,r.updated_at])
   };
 }
@@ -854,12 +859,34 @@ function makeExcelSheet(source,i) {
     }))
   };
 }
+function equipmentIssueSummary(rows) {
+  const today=todayRiyadh();
+  const countBy=(source,key)=>[...new Set(source.map(key))].sort().map(value=>[value,source.filter(r=>key(r)===value).length]);
+  const regions=[...new Set(rows.map(r=>r.region))].sort();
+  const dueRows=rows.filter(r=>!isCapex(r));
+  const byEquipment=rows.flatMap(r=>[...new Set(dimensionsOf(r))].filter(d=>d.trim()&&d.trim().toUpperCase()!=='NA'));
+  return [
+    {name:'Issues Summary',headers:['Measure','Value'],widths:[34,64],rows:[
+      ['Unresolved findings',rows.length],['Sites with issues',new Set(rows.map(r=>r.site_id)).size],
+      ['CAPEX · stc',rows.filter(isCapex).length],['OPEX · ACES',rows.filter(r=>classOf(r)==='OPEX').length],
+      ['Normal Operation · ACES',rows.filter(r=>classOf(r)==='Normal operation').length],
+      ['Overdue',dueRows.filter(r=>overdue(r,today)).length],['No target date',dueRows.filter(r=>!r.mitigation_date).length],
+      ['Equipment chart', 'A finding can count under more than one equipment dimension.']
+    ]},
+    {name:'Issues by Region',headers:['Region','Findings','Overdue'],chart:'Unresolved and overdue issues by region',
+      rows:regions.map(region=>{const items=rows.filter(r=>r.region===region);return [region,items.length,items.filter(r=>overdue(r,today)).length];})},
+    {name:'Issues by Classification',headers:['Classification and accountable party','Findings'],widths:[38,15],chart:'Issues by classification and accountable party',
+      rows:countBy(rows,r=>classOf(r)+' · '+accountable(r))},
+    {name:'Issues by Status',headers:['Status','Findings'],chart:'Current resolution status',rows:countBy(rows,r=>r.status||'Unspecified')},
+    {name:'Issues by Equipment',headers:['Equipment dimension','Findings'],chart:'Unresolved issues by equipment',rows:countBy(byEquipment,d=>axisName[d]||d)}
+  ];
+}
 async function exportExcel(button,tables) {
   if(!data||!session)return;
   const auth=session, view=currentView(), c=ctx();
   button.disabled=true;
   try {
-    const {saveWorkbook}=await import('./excel-export.mjs?v=20261210');
+    const {saveWorkbook}=await import('./excel-export.mjs?v=20261210issues');
     if(session!==auth||currentView()!==view)return;
     const scope={name:'Export Scope',headers:['Field','Value'],widths:[25,65],rows:[
       ['Reporting period',periodText(VIEWS[view],c)],['Region',c.region||'All assigned regions'],
@@ -867,7 +894,9 @@ async function exportExcel(button,tables) {
       ['Export date (Riyadh)',todayRiyadh()],['Equipment findings','Unresolved issues matching active filters'],
       ['Server-paged tables','ETL Register and linked work orders export the loaded page']
     ]};
-    saveWorkbook('PMR_'+VIEWS[view].title.replace(/[^A-Za-z0-9]+/g,'_')+'_'+todayRiyadh(),[scope,...tables.map(makeExcelSheet)]);
+    const equipment=tables.find(t=>t.equipment);
+    const summary=equipment?equipmentIssueSummary(equipment.rows):[];
+    saveWorkbook('PMR_'+VIEWS[view].title.replace(/[^A-Za-z0-9]+/g,'_')+'_'+todayRiyadh(),[...summary,scope,...tables.map(makeExcelSheet)]);
     toast('Excel export downloaded.');
   }catch(error){toast('Excel export failed: '+error.message);}
   finally{button.disabled=false;}
