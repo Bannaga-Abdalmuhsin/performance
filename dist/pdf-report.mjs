@@ -52,7 +52,7 @@ function periodsSvg(manifest){
   const width=1480,height=91,gap=18,count=periods.length,cw=(width-gap*(count-1))/count;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">${periods.map((s,i)=>{
     const x=i*(cw+gap),label=i===0?'Review period':i===1?'Comparison':'Earlier comparison';
-    return `<rect x="${x+1}" y="1" width="${cw-2}" height="88" rx="11" fill="${i?'white':'#faf7fc'}" stroke="${i?'#e9e3ee':'#cfb9df'}"/><g style="font-family:Inter,Segoe UI,Arial,sans-serif"><text x="${x+19}" y="24" style="font-size:12px;fill:#807188">${label}</text><text x="${x+19}" y="49" style="font-size:19px;font-weight:600;fill:#36144f">${esc(s.range?.label||'Unavailable')}</text><text x="${x+19}" y="72" style="font-size:12px;fill:#83768c">${esc(s.range?(s.range.allYears&&s.range.week?`${s.range.firstYear} - ${s.range.lastYear}`:date(s.range.start)+' - '+date(s.range.end)):'Calendar has no matching week')}</text></g>`;
+    return `<rect x="${x+1}" y="1" width="${cw-2}" height="88" rx="11" fill="${i?'white':'#faf7fc'}" stroke="${i?'#e9e3ee':'#cfb9df'}"/><g style="font-family:Inter,Segoe UI,Arial,sans-serif"><text x="${x+19}" y="24" style="font-size:12px;fill:#807188">${label}</text><text x="${x+19}" y="49" style="font-size:19px;font-weight:600;fill:#36144f">${esc(s.range?.label||'Unavailable')}</text><text x="${x+19}" y="72" style="font-size:12px;fill:#83768c">${esc(s.range?(s.range.allYears&&s.range.week?`${s.range.firstYear} - ${s.range.lastYear}`:s.range.note||date(s.range.start)+' - '+date(s.range.end)):'Calendar has no matching week')}</text></g>`;
   }).join('')}</svg>`;
 }
 
@@ -60,7 +60,7 @@ export function exportChartRows(manifest){
   const chosen=new Set(manifest.items.filter(i=>i.type==='chart').map(i=>i.id)),rows=[];
   for(const section of manifest.sections){
     const charts=section.charts.filter(c=>chosen.has(c.id));if(!charts.length)continue;
-    const expanded=charts.map(c=>exportChartParts(c));
+    const expanded=charts.map(c=>c.pmrParts ? c.pmrParts.map((svg,i)=>({...c,svg,title:c.title+(i?' (continued)':'')})) : exportChartParts(c));
     const pair=charts.length===2&&expanded.every(p=>p.length===1)&&(section.layout==='area-row'||charts.every(c=>{const d=dimensions(c.svg);return d.width<=800&&d.height<=550;}));
     if(pair)rows.push({charts:expanded.map(p=>p[0]),weights:section.layout==='area-row'?[.66,.34]:[.5,.5]});
     else for(const parts of expanded)for(const chart of parts)rows.push({charts:[chart],weights:[1]});
@@ -126,7 +126,7 @@ export async function createDashboardPdf(manifest,{rasterize=rasterizeSvg,assetL
     const widths=row.weights.map(w=>(CW-GAP*(row.charts.length-1))*w);
     const boxes=row.charts.map((chart,i)=>{
       const width=widths[i],d=dimensions(chart.svg),titleLines=wrap(chart.title,Math.max(27,Math.floor((width-34)/7.4))),legendLines=[];let line=[],used=0;
-      for(const item of chartLegend(chart)){const required=item.name.length*6.1+25;if(line.length&&used+required>width-40){legendLines.push(line);line=[];used=0;}line.push(item);used+=required;}
+      for(const item of (chart.pmrParts ? [] : chartLegend(chart))){const required=item.name.length*6.1+25;if(line.length&&used+required>width-40){legendLines.push(line);line=[];used=0;}line.push(item);used+=required;}
       if(line.length)legendLines.push(line);
       const top=22+titleLines.length*18+legendLines.length*18,scale=Math.min(.75,(width-32)/d.width),svgH=d.height*scale;
       return {chart,width,d,scale,svgH,titleLines,legendLines,top,height:top+svgH+17};
@@ -160,7 +160,10 @@ export function savePdfDownload(bytes,filename){
 export async function downloadDashboardPdf(manifest,options){const result=await createDashboardPdf(manifest,options);savePdfDownload(result.bytes,result.filename);return result;}
 
 export function openDashboardExport(options){
-  const manifest=createDashboardExport(options),dialog=document.createElement('dialog');dialog.className='pdf-export-dialog';dialog.setAttribute('aria-label','Download selected performance items as PDF');
+  return openPerformancePdfExport(createDashboardExport(options));
+}
+export function openPerformancePdfExport(manifest, pdfOptions={}){
+  const dialog=document.createElement('dialog');dialog.className='pdf-export-dialog';dialog.setAttribute('aria-label','Download selected performance items as PDF');
   const hasTable=manifest.items.some(i=>i.chart?.kind==='table');
   const choices=type=>manifest.items.filter(i=>i.type===type).map(i=>`<label class="pdf-choice"><input type="checkbox" name="pdf-item" value="${esc(i.id)}" checked><span>${esc(i.label)}</span></label>`).join('');
   dialog.innerHTML=`<form class="pdf-export-form"><div class="pdf-export-heading"><div><span class="eyebrow">DOWNLOAD PDF</span><h2>${hasTable?'Cards & table':'Cards & charts'}</h2></div><button type="button" class="icon-button" data-pdf-close aria-label="Close PDF export">×</button></div><p class="pdf-export-scope">${esc(manifest.title)} · ${esc(manifest.period)}</p><div class="pdf-export-toolbar"><p>Choose the items to include.</p><div><button type="button" class="text-button" data-pdf-all>Select all</button><button type="button" class="text-button" data-pdf-none>Clear</button></div></div><div class="pdf-export-choices"><fieldset><legend>Cards</legend>${choices('card')}</fieldset><fieldset><legend>${hasTable?'Table':'Charts'}</legend>${choices('chart')}</fieldset></div><div class="pdf-export-bottom"><p class="pdf-export-status" role="status"></p><button type="button" class="button secondary" data-pdf-close>Cancel</button><button class="button primary" type="submit">Download PDF</button></div></form>`;
@@ -171,7 +174,7 @@ export function openDashboardExport(options){
   dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
   form.addEventListener('submit',async event=>{
     event.preventDefault();if(busy)return;busy=true;form.setAttribute('aria-busy','true');dialog.querySelectorAll('button,input').forEach(el=>el.disabled=true);status.textContent='Preparing PDF…';
-    try{const selected=selectExportItems(manifest,inputs.filter(i=>i.checked).map(i=>i.value));result=await downloadDashboardPdf(selected,{onProgress:(n,total)=>status.textContent=`Preparing items ${n} of ${total}…`});dialog.close();}
+    try{const selected=selectExportItems(manifest,inputs.filter(i=>i.checked).map(i=>i.value));result=await downloadDashboardPdf(selected,{...pdfOptions,onProgress:(n,total)=>status.textContent=`Preparing items ${n} of ${total}…`});dialog.close();}
     catch(error){busy=false;form.removeAttribute('aria-busy');dialog.querySelectorAll('button,input').forEach(el=>el.disabled=false);status.textContent=error.message;submit.disabled=!inputs.some(i=>i.checked);}
   });
   return new Promise(resolve=>{dialog.addEventListener('close',()=>{dialog.remove();resolve(result);},{once:true});document.body.append(dialog);count();dialog.showModal();});
