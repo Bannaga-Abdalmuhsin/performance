@@ -120,7 +120,8 @@
     </div>
     <div class="dlg-b">
       <label class="field">Resolution status<select class="input" id="edit-status" required></select></label>
-      <label class="field">Mitigation target date<input class="input" id="edit-date" type="date"></label>
+      <label class="field" id="edit-date-field">Mitigation target date<input class="input" id="edit-date" type="date"></label>
+      <p id="edit-date-na" hidden>Mitigation target date · N/A</p>
       <label class="field"><span>Action plan <span class="req" id="plan-req" hidden>· required to close</span></span><textarea class="input" id="edit-plan" aria-describedby="edit-error"></textarea></label>
       <p id="edit-error" class="alert" role="alert" hidden></p>
     </div>
@@ -131,7 +132,7 @@
   </form>
 </dialog>
 <div class="toast" id="toast" role="status" hidden></div>
-<script src="assets/app.js?v=20261210autoexport"></script>
+<script src="assets/app.js?v=20261210issues"></script>
 </body>
 </html>
 
