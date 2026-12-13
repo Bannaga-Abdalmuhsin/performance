@@ -573,7 +573,122 @@ async function loadRegister(reset = false) {
   }
 }
 
-function hexCard(open) {
+
+const findingClasses = ['CAPEX', 'OPEX', 'Normal operation'];
+const hexEtlCache = new Map();
+const siteKey = value => String(value ?? '').trim().toUpperCase();
+const relatedKey = (month, region, site, axis) => JSON.stringify([month, siteKey(region), siteKey(site), axis]);
+
+function etlAxis(row) {
+  const test = row.service_request ?? '';
+  if (/\bSACP\b|\bsmoke alarm control panel\b/i.test(test)) return 'SACP';
+  if (/\bCOW-FIRE PROTECTION\b|\bFACP\b/i.test(test)) return 'FACP';
+  if (/\bCOW-GENERATOR\b/i.test(test)) return 'Gen';
+  if (/\bCOW-(?:BACKUP BATTERY|RECTIFIERS? AND DC PLANT)\b/i.test(test)) return 'DC';
+  if (/\bCOW-HVAC PANEL\b/i.test(test)) return 'HVAC';
+  if (/\bCOW-AC SPLIT UNIT\b/i.test(test)) return 'AC';
+  return equipmentAxes.find(axis => [axis, axisName[axis]].filter(Boolean).some(name =>
+    siteKey(name) === siteKey(row.equipment)));
+}
+
+function summarizeHexAxis(axis, open, etls) {
+  const findings = open.filter(row => dimensionsOf(row).includes(axis));
+  const siteCount = rows => new Set(rows.map(row => siteKey(row.site_id)).filter(Boolean)).size;
+  const related = rows => {
+    if (!etls) return null;
+    const keys = new Set(rows.map(row => relatedKey(monthKey(row.issue_date), row.region, row.site_id, axis)));
+    return etls.filter(row => keys.has(relatedKey(row.month, row.region, row.site, axis)));
+  };
+  return {
+    axis, sites: siteCount(findings), etls: related(findings),
+    classes: findingClasses.map(classification => {
+      const rows = findings.filter(row => classOf(row) === classification);
+      return { classification, sites: siteCount(rows), etls: related(rows) };
+    })
+  };
+}
+
+async function readHexEtls(open, c, auth) {
+  const keys = distinct(open.filter(row => dimensionsOf(row).some(axis => equipmentAxes.includes(axis)))
+    .map(row => JSON.stringify([monthKey(row.issue_date), siteKey(row.region), siteKey(row.site_id)])));
+  const loadSite = async key => {
+    const [month, region, site] = JSON.parse(key);
+    if (!month || !region || !site) return [];
+    const filters = { p_month: month, p_region: region, p_district: c.district || null, p_site: site, p_result: 'FAIL' };
+    const cacheKey = JSON.stringify(filters);
+    if (!hexEtlCache.has(cacheKey)) {
+      const pending = (async () => {
+        const matched = [];
+        for (let offset = 0; session === auth; offset += registerPageSize) {
+          const page = await request('/rest/v1/rpc/pmr_etl_register', auth.access_token, { ...filters, p_offset: offset });
+          matched.push(...page.slice(0, registerPageSize).filter(row => siteKey(row.site) === site && etlAxis(row)));
+          if (page.length <= registerPageSize) break;
+        }
+        return matched;
+      })();
+      hexEtlCache.set(cacheKey, pending);
+      pending.catch(() => { if (hexEtlCache.get(cacheKey) === pending) hexEtlCache.delete(cacheKey); });
+    }
+    return hexEtlCache.get(cacheKey);
+  };
+  const rows = [];
+  for (let i = 0; i < keys.length && session === auth; i += 6) {
+    for (const group of await Promise.all(keys.slice(i, i + 6).map(loadSite))) rows.push(...group);
+  }
+  return [...new Map(rows.map(row => [JSON.stringify([row.month, row.source_row]), row])).values()];
+}
+
+function hexBreakdown(open, c, selected, nodes) {
+  const auth = session;
+  const box = h('div', { class: 'page' });
+  const shown = equipmentAxes.includes(selected) ? [selected] : equipmentAxes;
+  const renderRows = etls => {
+    const summaries = equipmentAxes.map(axis => summarizeHexAxis(axis, open, etls));
+    summaries.forEach(({axis, sites, etls: linked}, i) => {
+      nodes[i].children[2].textContent = count(sites) + (sites === 1 ? ' site' : ' sites');
+      nodes[i].children[3].textContent = linked ? count(linked.length) + ' FAIL ETLs' : '';
+      nodes[i].setAttribute('aria-label', [axisName[axis], nodes[i].children[1].textContent + ' open findings',
+        nodes[i].children[2].textContent, nodes[i].children[3].textContent].filter(Boolean).join(', ') + '. Toggle equipment filter.');
+    });
+    const columns = [
+      { key: 'equipment', label: 'Equipment' },
+      { key: 'classification', label: 'Classification' },
+      { key: 'sites', label: 'Sites' },
+      { key: 'etls', label: 'Related FAIL ETLs', render: row => {
+        if (!row.etls?.length) return row.etls ? '0' : '—';
+        return h('details', {}, h('summary', {}, count(row.etls.length) + ' · View tests'),
+          h('ul', {}, ...row.etls.map(test => h('li', {}, [
+            test.site, monthLabel(test.month), test.etl_id ? 'ETL ' + test.etl_id : 'Source row ' + test.source_row,
+            test.request_id ? 'WO ' + test.request_id : '', test.service_request
+          ].filter(Boolean).join(' · ')))));
+      } }
+    ];
+    box.replaceChildren(h('div', { class: 'scroll', tabindex: '0', role: 'region', 'aria-label': 'Equipment findings by classification' },
+      buildTable(columns, summaries.filter(row => shown.includes(row.axis)).flatMap(row =>
+        row.classes.map(item => ({...item, equipment: axisName[row.axis],
+          classification: item.classification + (item.classification === 'CAPEX' ? ' · stc' : ' · ACES')}))))));
+  };
+  renderRows(null);
+  const status = h('p', { class: 'notice', role: 'status' }, 'Loading related failed ETLs…');
+  const load = async () => {
+    status.textContent = 'Loading related failed ETLs…';
+    try {
+      const rows = await readHexEtls(open, c, auth);
+      if (!box.isConnected || session !== auth) return;
+      renderRows(rows);
+      status.textContent = '';
+    } catch {
+      if (!box.isConnected || session !== auth) return;
+      status.replaceChildren('Related ETL counts could not be loaded. ', h('button', {
+        type: 'button', class: 'btn ghost sm', onclick: () => void load()
+      }, 'Retry'));
+    }
+  };
+  void load();
+  return h('div', { class: 'page' }, status, box,
+    h('small', {}, 'FAIL ETLs match open findings by PMR month, region, site and equipment. Classification comes from the finding. Sites and ETLs can appear in more than one classification.'));
+}
+function hexCard(open, c) {
   const counts = equipmentAxes.map(d => open.filter(r => dimensionsOf(r).includes(d)).length);
   const max = Math.max(1, ...counts), C0 = 200, R = 112, L = 168;
   const pt = (i, r) => { const a = i * Math.PI / 3 - Math.PI / 2; return [C0 + Math.cos(a) * r, C0 + Math.sin(a) * r]; };
@@ -588,7 +703,7 @@ function hexCard(open) {
     return h('button', { type: 'button', id: 'hex-' + d, class: 'hex-node' + (on ? ' on' : ''), style: `left:${x / 4}%;top:${y / 4}%`, 'aria-pressed': String(on),
       'aria-label': `${axisName[d]}: ${counts[i]} open findings. ${on ? 'Selected. Press to clear the filter.' : 'Press to filter the tracker.'}`,
       onclick: () => { ui.dim = on ? '' : d; tstate['tracker-equipment'] && (tstate['tracker-equipment'].page = 0); render(); } },
-      h('span', { class: 'nm' }, axisName[d]), h('span', { class: 'n' }, count(counts[i])));
+      h('span', { class: 'nm' }, axisName[d]), h('span', { class: 'n' }, count(counts[i])), h('span', { class: 'nm' }), h('span', { class: 'nm' }));
   });
   const mixed = open.filter(r => dimensionsOf(r).filter(d => equipmentAxes.includes(d)).length > 1).length;
   const none = open.filter(r => !dimensionsOf(r).some(d => equipmentAxes.includes(d))).length;
@@ -596,7 +711,7 @@ function hexCard(open) {
   const card = panel('Open findings by equipment', 'Select an axis to filter the tracker below. Select it again to clear.',
     h('div', { class: 'hex' }, svg, ...nodes),
     h('div', { class: 'hex-foot' }, h('span', {}, 'Outer ring = ' + count(max) + ' open findings (highest axis)'),
-      ui.dim ? h('button', { type: 'button', class: 'chip', onclick: () => { ui.dim = ''; render(); }, 'aria-label': 'Clear equipment filter' }, 'Filtering: ' + (axisName[ui.dim] ?? ui.dim), icon('x')) : null));
+      ui.dim ? h('button', { type: 'button', class: 'chip', onclick: () => { ui.dim = ''; render(); }, 'aria-label': 'Clear equipment filter' }, 'Filtering: ' + (axisName[ui.dim] ?? ui.dim), icon('x')) : null), hexBreakdown(open, c, ui.dim, nodes));
   return { card, explain: h('div', { class: 'explain' }, h('b', {}, 'How to read the counts. '), `One finding can involve several systems. A finding that names Generator and DC appears on both axes, so the six axis counts add up to ${count(sum)} while there are ${count(open.length)} open findings. ${count(mixed)} open ${mixed === 1 ? 'finding spans' : 'findings span'} multiple axes and ${count(none)} ${none === 1 ? 'has' : 'have'} no equipment axis (find those under “Other” or “NA” in the tracker).`) };
 }
 function trackerCard(c, view, base, today) {
@@ -703,7 +818,7 @@ function pageEquipment(c, view) {
   const base = equipmentBase(c), today = todayRiyadh(), open = base.filter(r => r.status !== 'Closed');
   const od = open.filter(r => overdue(r, today)), carried = open.filter(r => rollover(r, today));
   const out = [];
-    const { card, explain } = hexCard(open);
+    const { card, explain } = hexCard(open, c);
     out.push(h('div', { class: 'eq-grid' }, card, h('div', { class: 'page' },
       h('div', { class: 'grid g2' }, kpi('Equipment findings', count(base.length)), kpi('Open resolutions', count(open.length), null, ''), kpi('Overdue actions', count(od.length), 'Target date passed, not closed', 'bad'), kpi('Carried over', count(carried.length), 'Open from an earlier month')),
       explain,
@@ -1056,7 +1171,7 @@ async function openSharedPmr(){
 void openSharedPmr();
 $('logout').addEventListener('click', async () => {
   const token = session?.access_token;
-  session = null; data = null; activeEdit = null; tstate = {}; regCache = new Map(); registerSeq++; registerKey = ''; registerPage = 0;
+  session = null; hexEtlCache.clear(); data = null; activeEdit = null; tstate = {}; regCache = new Map(); registerSeq++; registerKey = ''; registerPage = 0;
   costSequence++; costSite = ''; costKey = ''; costPage = 0;
   Object.assign(ui, { dim: '', status: '', overdue: false, findStatus: '', regSite: '', regResult: '' });
   if ($('editor').open) $('editor').close();
